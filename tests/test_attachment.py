@@ -60,6 +60,17 @@ class AttachmentTest(unittest.TestCase):
         tracker.reset()
         self.assertEqual(tracker.update([], 0), [])
 
+    def test_distinct_supported_peaks_can_confirm_touching_balls(self):
+        tracker = AttachmentTracker()
+        for i in range(22):
+            tracker.update([BallCandidate((50, 50), 10)], i*.04)
+        hits = []
+        for i in range(22, 50):
+            hits += tracker.update([BallCandidate((50, 50), 10, separable=True),
+                                    BallCandidate((65, 50), 10, separable=True)], i*.04)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].ball_id, 2)
+
     def test_non_integer_frame_rate_and_intermittent_observations(self):
         tracker = AttachmentTracker()
         candidate = BallCandidate((50, 50), 10)

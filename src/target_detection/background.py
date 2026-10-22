@@ -100,6 +100,31 @@ def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundnes
         if area < max(12, np.pi*min_r**2*.25):
             continue
         (x, y), radius = cv2.minEnclosingCircle(contour)
+        # A merged blob can contain two touching spheres or one sphere plus a
+        # narrow shadow/text residual. Distance peaks keep the thick spherical
+        # portions while rejecting thin tails. Only separated strong peaks grant
+        # permission to attach an overlapping observation as a distinct ball.
+        bx, by, bw, bh = cv2.boundingRect(contour)
+        elongated = max(bw,bh)/max(1,min(bw,bh)) > 1.35
+        if elongated or radius > max_r:
+            local = np.zeros((bh+4,bw+4),np.uint8)
+            shifted = contour-np.array([[[bx-2,by-2]]])
+            cv2.drawContours(local,[shifted],-1,255,-1)
+            distance = cv2.distanceTransform(local,cv2.DIST_L2,5)
+            maxima = (distance >= cv2.dilate(distance,np.ones((3,3),np.uint8))-.01)
+            points = np.argwhere(maxima & (distance >= max(min_r,.75*distance.max())))
+            peaks=[]
+            for py,px in sorted(points,key=lambda p:distance[tuple(p)],reverse=True):
+                r = float(distance[py,px])
+                if r>max_r or any(np.hypot(px-qx,py-qy)<1.2*max(r,qr) for qx,qy,qr in peaks):
+                    continue
+                peaks.append((int(px),int(py),r))
+            if peaks:
+                for px,py,r in peaks:
+                    center=(float(px+bx-2),float(py+by-2))
+                    if board_mask[int(center[1]),int(center[0])]:
+                        candidates.append(BallCandidate(center,r,edge_support=1.,separable=len(peaks)>1))
+                continue
         if not min_r <= radius <= max_r:
             continue
         perimeter = cv2.arcLength(contour, True)

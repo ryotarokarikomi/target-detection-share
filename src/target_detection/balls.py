@@ -19,6 +19,7 @@ class BallCandidate:
     contrast: float = 0.0
     edge_support: float = 0.0
     center_lift: float = 0.0
+    separable: bool = False
 
 
 def detect_balls(frame, target):
