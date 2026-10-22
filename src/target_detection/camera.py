@@ -123,13 +123,14 @@ def main():
     parser.add_argument("--font", help="得点画面の日本語フォント(TTF/TTC/OTF)")
     parser.add_argument("--confirm-seconds", type=float, default=0.6, help="付着確認の最短秒数(既定: 0.6)")
     parser.add_argument("--initial-score", type=int, default=0, help="--balls の開始時の得点(既定: 0)")
+    parser.add_argument("--ball-max-side", type=int, default=640, help="球の背景解析画像の上限。小さくすると軽くなる(既定: 640、最小: 256)")
     args = parser.parse_args()
     if args.balls:
         from .game import run_ball_game
         run_ball_game(args, open_source, LatestFrameReader)
         return
-    if args.realtime or args.events or args.metrics or args.font or args.initial_score:
-        parser.error("--realtime / --events / --metrics / --font / --initial-score には --balls が必要です")
+    if args.realtime or args.events or args.metrics or args.font or args.initial_score or args.ball_max_side != 640:
+        parser.error("--realtime / --events / --metrics / --font / --initial-score / --ball-max-side には --balls が必要です")
 
     capture = open_source(args.source, args.width, args.height)
     # 動画ファイルはすべてのフレームを順に処理し，カメラや配信は最新のフレームだけを処理する

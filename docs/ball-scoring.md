@@ -41,10 +41,17 @@ python -m target_detection.camera --balls --source "..\的にボール当てて�
 | `--events` | UTF-8 BOM付きCSV。session、throw、ball_id、timestamp、x、y、score、total |
 | `--metrics` | 全フレームの処理・描画・保存時間、平均、95パーセンタイル、最大、処理能力fps |
 | `--confirm-seconds` | 付着確認の最短時間。既定0.6秒 |
+| `--ball-max-side` | 球の背景解析の上限。既定640、最小256。的認識の解像度を変えずに軽くできる |
 | `--max-side` | 既存の的認識で使う解像度の上限。既定800。小さくすると検出精度も変わるため実機で確認 |
 | `--font` | 日本語のTTF/TTC/OTF。Windowsは游ゴシック・メイリオを自動探索 |
 
 時刻には動画内の時刻を使い、処理が遅くてもファイルのフレームは飛ばしません。`--realtime` は指定fpsを保証する設定ではありません。ノートPCでは、まず `--metrics` で手元の処理速度を確認してください。学習用のPyTorchなどをインストールする必要はありません。
+
+指定動画では、次の軽量設定で画面表示約25fps・全336フレームの的認識・得点一致を確認しました（Ryzen 9 9950XのデスクトップPC）。ノートPC実機のfpsは未計測です。球を小さくして処理するため、小球・同色区画・重なりでは標準設定640と精度を比較してください。
+
+```powershell
+python -m target_detection.camera --balls --source "..\的にボール当ててる動画.mp4" --initial-score 20 --realtime --ball-max-side 384
+```
 
 ## 認識の流れ
 

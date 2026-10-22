@@ -178,9 +178,12 @@ class NovelBallTracker:
     Resetting scores rebases the background on the last aligned frame so objects
     visible at reset, including unconfirmed ones, cannot become a new throw.
     """
-    def __init__(self, confirm_seconds=.6, analysis_interval=.075):
+    def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640):
+        if analysis_max_side < 256:
+            raise ValueError('Ball analysis size must be at least 256 pixels')
         self.attachments = AttachmentTracker(confirm_seconds)
         self.analysis_interval = analysis_interval
+        self.analysis_max_side = analysis_max_side
         self.board = None
         self.status = 'waiting'
         self.timestamp = 0.
@@ -251,7 +254,7 @@ class NovelBallTracker:
             return []
         self._last_analysis = timestamp
         if self.board is None:
-            self.board = RegisteredBoard(frame, target)
+            self.board = RegisteredBoard(frame, target, max_side=self.analysis_max_side)
             self._startup_time = timestamp
         image = self.board.align(frame)
         if image is None:

@@ -69,6 +69,11 @@ class BackgroundTest(unittest.TestCase):
         self.assertEqual(result, [])
         search.assert_not_called()
 
+    def test_analysis_size_validates_before_opening_a_source(self):
+        with self.assertRaises(ValueError):
+            NovelBallTracker(analysis_max_side=128)
+        self.assertEqual(NovelBallTracker(analysis_max_side=384).analysis_max_side, 384)
+
     def test_new_ball_covering_part_of_counted_ball_has_its_own_event(self):
         self.warm_up()
         frame = self.base.copy()

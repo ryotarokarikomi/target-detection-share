@@ -26,7 +26,8 @@ def run_ball_game(args, open_source, latest_reader):
 
     capture = writer = event_writer = None
     times = []
-    keeper, tracker = ScoreKeeper(args.initial_score), NovelBallTracker(args.confirm_seconds)
+    keeper = ScoreKeeper(args.initial_score)
+    tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640))
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
     started = time.perf_counter()
@@ -147,6 +148,8 @@ def run_ball_game(args, open_source, latest_reader):
     if frames:
         work = [t['work_ms'] for t in times]
         summary = {'frames': frames, 'source_fps': rate, 'elapsed_seconds': elapsed,
+                   'target_max_side': args.max_side, 'ball_max_side': getattr(args, 'ball_max_side', 640),
+                   'confirm_seconds': args.confirm_seconds, 'initial_score': args.initial_score,
                    'wall_fps': frames / elapsed, 'processing_capacity_fps': 1000 / np.mean(work),
                    'mean_work_ms': float(np.mean(work)), 'p95_work_ms': float(np.percentile(work, 95)),
                    'max_work_ms': float(np.max(work)), 'target_found_frames': found,
