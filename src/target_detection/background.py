@@ -1,0 +1,171 @@
+"""Registered board-relative novelty. No printed zone is a forbidden area.
+
+The startup image includes existing balls. New circles must change a filled
+area relative to that image; appearance alone cannot count a printed digit.
+"""
+from dataclasses import replace
+
+import cv2
+import numpy as np
+
+from .attachment import AttachmentTracker, AttachedBall
+from .balls import BallCandidate
+
+
+class RegisteredBoard:
+    def __init__(self, frame, target, max_side=640):
+        x, y, w, h = target.bounding_box()
+        pad = round(max(w, h) * .04)
+        self.x, self.y = max(0, x-pad), max(0, y-pad)
+        self.x1, self.y1 = min(frame.shape[1], x+w+pad), min(frame.shape[0], y+h+pad)
+        crop = frame[self.y:self.y1, self.x:self.x1]
+        self.scale = min(1., max_side/max(crop.shape[:2]))
+        self.reference = cv2.resize(crop, None, fx=self.scale, fy=self.scale)
+        self.height, self.width = self.reference.shape[:2]
+        self.size = (self.width, self.height)
+        self.gray = cv2.resize(cv2.cvtColor(self.reference, cv2.COLOR_BGR2GRAY), (256, 256))
+        self.gray = self.gray.astype(np.float32)/255
+        self.lab = cv2.GaussianBlur(cv2.cvtColor(self.reference, cv2.COLOR_BGR2LAB), (3, 3), .7)
+        self.mask = np.zeros(self.reference.shape[:2], np.uint8)
+        points = np.rint((target.outline()-[self.x, self.y])*self.scale).astype(np.int32)
+        cv2.fillPoly(self.mask, [points], 255)
+        self.mask = cv2.erode(self.mask, np.ones((3, 3), np.uint8))
+        self.small_mask = cv2.resize(self.mask, (256, 256), interpolation=cv2.INTER_NEAREST)
+        self.warp = np.eye(2, 3, dtype=np.float32)
+        self.matrix = np.eye(2, 3, dtype=float)
+
+    def align(self, frame):
+        crop = frame[self.y:self.y1, self.x:self.x1]
+        if crop.size == 0:
+            return None
+        image = cv2.resize(crop, self.size)
+        gray = cv2.resize(cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), (256, 256)).astype(np.float32)/255
+        try:
+            quality, warp = cv2.findTransformECC(self.gray, gray, self.warp.copy(),
+                cv2.MOTION_AFFINE, (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 1e-4),
+                self.small_mask, 5)
+        except cv2.error:
+            return None
+        if quality < .85 or not np.isfinite(warp).all():
+            return None
+        # Reject a substantial camera move rather than manufacturing novelty.
+        if abs(np.linalg.det(warp[:, :2])-1) > .25 or np.linalg.norm(warp[:, 2]) > 32:
+            return None
+        self.warp = warp
+        scale = np.array([256/self.width, 256/self.height])
+        matrix = warp.astype(float).copy()
+        matrix[:, :2] *= scale[None, :]/scale[:, None]
+        matrix[:, 2] /= scale
+        self.matrix = matrix
+        return cv2.warpAffine(image, matrix, self.size,
+                             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+    def difference(self, image, threshold=22):
+        lab = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (3, 3), .7)
+        delta = lab.astype(np.float32)-self.lab
+        # Robust global illumination correction uses board pixels, not balls.
+        sample = delta[::4, ::4][self.mask[::4, ::4] > 0]
+        delta -= np.median(sample, axis=0)
+        changed = np.uint8(np.max(np.abs(delta), axis=2) > threshold)*self.mask
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, kernel)
+        return cv2.morphologyEx(changed, cv2.MORPH_CLOSE, kernel)
+
+    def to_image(self, ball):
+        p = self.matrix[:, :2] @ ball.center+self.matrix[:, 2]
+        r = ball.radius*np.sqrt(abs(np.linalg.det(self.matrix[:, :2])))
+        return replace(ball, center=tuple(p/self.scale+[self.x, self.y]), radius=float(r/self.scale))
+
+
+def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundness=.35):
+    """Filled circular changes, in registered pixels; excludes thin stroke residuals."""
+    diameter = min(image.shape[:2])
+    min_r, max_r = max(3., .009*diameter), .05*diameter
+    contours, _ = cv2.findContours(changed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    candidates = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < max(12, np.pi*min_r**2*.25):
+            continue
+        (x, y), radius = cv2.minEnclosingCircle(contour)
+        if not min_r <= radius <= max_r:
+            continue
+        perimeter = cv2.arcLength(contour, True)
+        fill = area/(np.pi*radius**2)
+        roundness = 4*np.pi*area/max(perimeter**2, 1)
+        if fill < min_fill or roundness < min_roundness:
+            continue
+        px, py = int(round(x)), int(round(y))
+        if not (0 <= py < changed.shape[0] and 0 <= px < changed.shape[1] and board_mask[py, px]):
+            continue
+        candidates.append(BallCandidate((float(x), float(y)), float(radius),
+                                       edge_support=float(fill), contrast=float(roundness)))
+    return sorted(candidates, key=lambda c: c.edge_support, reverse=True)
+
+
+class NovelBallTracker:
+    """Frozen startup background plus continuous .6 s attachment confirmation.
+
+    Resetting scores rebases the background on the last aligned frame so objects
+    visible at reset, including unconfirmed ones, cannot become a new throw.
+    """
+    def __init__(self, confirm_seconds=.6, analysis_interval=.075):
+        self.attachments = AttachmentTracker(confirm_seconds)
+        self.analysis_interval = analysis_interval
+        self.board = None
+        self.status = 'waiting'
+        self.timestamp = 0.
+        self._last_analysis = float('-inf')
+        self._last_image = None
+        self._startup_time = None
+        self._startup = []
+        self.candidates = []
+
+    @property
+    def confirmed(self):
+        return [self.board.to_image(b) for b in self.attachments.confirmed] if self.board else []
+
+    @property
+    def pending(self):
+        return [self.board.to_image(AttachedBall(0, tuple(t.anchor), t.radius, t.first_seen))
+                for t in self.attachments.pending] if self.board else []
+
+    def reset_scores(self):
+        self.attachments.pending.clear()
+        if self._last_image is not None:
+            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self._last_image, cv2.COLOR_BGR2LAB), (3, 3), .7)
+
+    def update(self, frame, target, timestamp):
+        self.timestamp = timestamp
+        if target is None:
+            self.status = 'no_target'
+            self.attachments.missing(timestamp)
+            return []
+        if timestamp-self._last_analysis < self.analysis_interval:
+            return []
+        self._last_analysis = timestamp
+        if self.board is None:
+            self.board = RegisteredBoard(frame, target)
+            self._startup_time = timestamp
+        image = self.board.align(frame)
+        if image is None:
+            self.status = 'unaligned'
+            self.attachments.missing(timestamp)
+            return []
+        self._last_image = image
+        if self._startup_time is not None:
+            self._startup.append(image)
+            self._startup = self._startup[-8:]
+            self.status = 'initializing'
+            if timestamp-self._startup_time < .6 or len(self._startup) < 5:
+                return []
+            median = np.median(self._startup, axis=0).astype(np.uint8)
+            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(median, cv2.COLOR_BGR2LAB), (3, 3), .7)
+            self._startup_time = None
+            self._startup.clear()
+            return []
+        changed = self.board.difference(image)
+        accepted = foreground_circles(image, changed, self.board.mask)
+        self.candidates = accepted
+        self.status = 'tracking'
+        return [self.board.to_image(b) for b in self.attachments.update(accepted, timestamp)]
