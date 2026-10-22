@@ -18,6 +18,7 @@ class BallCandidate:
     brightness: float = 0.0
     contrast: float = 0.0
     edge_support: float = 0.0
+    center_lift: float = 0.0
 
 
 def detect_balls(frame, target):
@@ -48,24 +49,25 @@ def detect_balls(frame, target):
     lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB).astype(np.float32)
     angles = np.linspace(0, 2 * np.pi, 72, endpoint=False)
     direction = np.stack((np.cos(angles), np.sin(angles)), axis=1)
-    candidates = []
-    for cx, cy, radius in circles[0]:
-        px, py = x + cx / scale, y + cy / scale
-        if target.region_at(px, py) is None:
-            continue
+    circles = circles[0]
+    centers, radii = circles[:, :2], circles[:, 2]
 
-        def sample(k, source):
-            points = np.rint([cx, cy] + k * radius * direction).astype(int)
-            return source[np.clip(points[:, 1], 0, image.shape[0] - 1),
-                          np.clip(points[:, 0], 0, image.shape[1] - 1)]
+    def sample(k, source, directions=direction):
+        points = np.rint(centers[:, None] + k * radii[:, None, None] * directions).astype(int)
+        return source[np.clip(points[:, :, 1], 0, image.shape[0] - 1),
+                      np.clip(points[:, :, 0], 0, image.shape[1] - 1)]
 
-        core, outside = sample(0.55, gray).astype(float), sample(1.4, gray).astype(float)
-        inner_lab, outer_lab = sample(0.75, lab), sample(1.2, lab)
-        difference = np.linalg.norm(inner_lab - outer_lab, axis=1)
-        contrast = np.linalg.norm(np.median(sample(0.45, lab), axis=0)
-                                  - np.median(sample(1.4, lab), axis=0))
-        candidates.append(BallCandidate(
-            (float(px), float(py)), float(radius / scale),
-            float(np.mean(core > outside + 15)), float(contrast),
-            float(np.mean(difference > 22))))
-    return candidates
+    # Batch all proposals: Python loops here cost more than the image operations.
+    core, outside = sample(0.55, gray).astype(float), sample(1.4, gray).astype(float)
+    difference = np.linalg.norm(sample(0.75, lab) - sample(1.2, lab), axis=2)
+    contrast = np.linalg.norm(np.median(sample(0.45, lab), axis=1)
+                              - np.median(sample(1.4, lab), axis=1), axis=1)
+    grid = np.array([(a, b) for a in (-1, -0.5, 0, 0.5, 1)
+                     for b in (-1, -0.5, 0, 0.5, 1)])
+    lift = np.median(sample(0.25, gray, grid), axis=1) - np.median(outside, axis=1)
+    brightness, support = np.mean(core > outside + 15, axis=1), np.mean(difference > 22, axis=1)
+    outline = target.outline().astype(np.float32)
+    return [BallCandidate((float(x + cx / scale), float(y + cy / scale)), float(r / scale),
+                          float(brightness[i]), float(contrast[i]), float(support[i]), float(lift[i]))
+            for i, (cx, cy, r) in enumerate(circles)
+            if cv2.pointPolygonTest(outline, (float(x + cx / scale), float(y + cy / scale)), False) >= 0]
