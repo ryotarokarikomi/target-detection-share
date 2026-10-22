@@ -61,7 +61,7 @@ class AttachmentTracker:
         for candidate in sorted(candidates, key=lambda c: c.edge_support, reverse=True):
             point, radius = np.asarray(candidate.center), candidate.radius
             if any(np.linalg.norm(point - b.center) <
-                   (0.8 * max(radius, b.radius) if candidate.separable else radius + b.radius)
+                   (0.65 * max(radius, b.radius) if candidate.separable else radius + b.radius)
                    for b in self.confirmed):
                 continue
             matches = [(np.linalg.norm(point - t.anchor), i, t)

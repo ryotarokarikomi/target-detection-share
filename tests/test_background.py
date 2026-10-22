@@ -1,16 +1,17 @@
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
-from target_detection.background import NovelBallTracker, RegisteredBoard
-from test_scoring import TargetScoringTest
+from target_detection.background import NovelBallTracker, RegisteredBoard, novel_candidates
+import test_scoring
 
 
 class BackgroundTest(unittest.TestCase):
     def setUp(self):
         cv2.setNumThreads(2)
-        fixture = TargetScoringTest()
+        fixture = test_scoring.TargetScoringTest()
         fixture.setUp()
         self.target = fixture.target
         rng = np.random.default_rng(42)
@@ -59,3 +60,55 @@ class BackgroundTest(unittest.TestCase):
         image = board.align(shifted)
         self.assertIsNotNone(image)
         self.assertLess((board.difference(image)>0).mean(), .01)
+
+    def test_empty_scene_avoids_expensive_circle_search(self):
+        board = RegisteredBoard(self.base, self.target)
+        with patch('target_detection.background.detect_balls') as search:
+            result = novel_candidates(self.base, self.target, board, board.reference,
+                                      np.zeros(board.mask.shape, np.uint8))
+        self.assertEqual(result, [])
+        search.assert_not_called()
+
+    def test_new_ball_covering_part_of_counted_ball_has_its_own_event(self):
+        self.warm_up()
+        frame = self.base.copy()
+        self.ball(frame, (80, 160))
+        events = []
+        for i in range(21, 50):
+            events += self.tracker.update(frame, self.target, i*.04)
+        self.assertEqual(len(events), 1)
+        self.ball(frame, (90, 160))
+        for i in range(50, 85):
+            events += self.tracker.update(frame, self.target, i*.04)
+        self.assertEqual(len(events), 2)
+        for i in range(85, 110):
+            self.assertEqual(self.tracker.update(frame, self.target, i*.04), [])
+
+    def test_reset_uses_current_frame_even_between_analysis_samples(self):
+        self.warm_up()
+        frame = self.base.copy()
+        self.ball(frame, (80, 160))
+        self.tracker.reset_scores(frame, self.target)
+        for i in range(21, 55):
+            self.assertEqual(self.tracker.update(frame, self.target, i*.04), [])
+
+    def test_reset_while_board_missing_rebases_on_return(self):
+        self.warm_up()
+        frame = self.base.copy()
+        self.ball(frame, (80, 160))
+        self.tracker.update(frame, None, 1.)
+        self.tracker.reset_scores(frame, None)
+        for i in range(26, 60):
+            self.assertEqual(self.tracker.update(frame, self.target, i*.04), [])
+
+    def test_confirmed_surface_stays_in_same_illumination_coordinates(self):
+        self.warm_up()
+        frame = self.base.copy()
+        self.ball(frame, (80, 160))
+        events = []
+        for i in range(21, 110):
+            if i == 50:
+                self.ball(frame, (90, 160))
+            bright = np.uint8(np.clip(frame.astype(float)*(1+.12*np.sin(i*.08)), 0, 255))
+            events += self.tracker.update(bright, self.target, i*.04)
+        self.assertEqual(len(events), 2)

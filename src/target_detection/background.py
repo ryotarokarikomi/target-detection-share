@@ -191,11 +191,30 @@ class NovelBallTracker:
         self._reset_on_return = False
         self.candidates = []
         self._knn = None
+        self._reserved = None
 
     def _background_model(self):
         self._knn = cv2.createBackgroundSubtractorKNN(history=200, dist2Threshold=400, detectShadows=True)
         for _ in range(12):
             self._knn.apply(self.board.reference, learningRate=.5)
+
+    def _remember_attached(self, image, balls):
+        """Confirmed balls become local background; their IDs remain reserved.
+
+        This prevents two touching balls from forever being one foreground blob.
+        The fixed difference still sees a second ball that covers part of the
+        first, while the adaptive model cannot revive the already-scored ball.
+        """
+        if self._reserved is None:
+            self._reserved = np.zeros(self.board.mask.shape, np.uint8)
+        for ball in balls:
+            patch = np.zeros_like(self._reserved)
+            cv2.circle(patch, tuple(np.rint(ball.center).astype(int)),
+                       round(ball.radius*1.5), 255, -1)
+            self.board.reference[patch>0] = image[patch>0]
+            self._reserved |= patch
+        if balls:
+            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self.board.reference, cv2.COLOR_BGR2LAB), (3, 3), .7)
 
     @property
     def confirmed(self):
@@ -265,8 +284,16 @@ class NovelBallTracker:
         adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
         adaptive = cv2.morphologyEx(adaptive, cv2.MORPH_OPEN,
                                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        if self._reserved is not None:
+            adaptive[self._reserved>0] = 0
         changed = cv2.bitwise_or(changed, adaptive)
         accepted = novel_candidates(frame, target, self.board, image, changed)
+        if self.attachments.confirmed:
+            # Previously accepted surfaces are now background. A newly changed
+            # filled object may be a separate sphere even if it touches an old ID.
+            accepted = [replace(c, separable=True) for c in accepted]
         self.candidates = accepted
         self.status = 'tracking'
-        return [self.board.to_image(b) for b in self.attachments.update(accepted, timestamp)]
+        new_balls = self.attachments.update(accepted, timestamp)
+        self._remember_attached(corrected, new_balls)
+        return [self.board.to_image(b) for b in new_balls]
