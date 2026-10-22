@@ -1,0 +1,116 @@
+# target-detection
+
+的あての的を画像から検出する Python のパッケージ．
+カメラの画像から，的の位置と，どこが何点の区画かを求める．OpenCV だけを使い，深層学習は使わない．
+
+## 対象の的
+中心の円(100点)と，その外側の3つの輪からなる布の的．輪は白線で8つの区画に分かれている．
+- 内側の輪:90, 60, 70, 80 点(真上の白線から時計回りに，2回繰り返す)
+- 真ん中の輪:30, 40, 20, 50 点(同上)
+- 外側の輪:すべて 10 点
+
+## ファイル
+```
+src/target_detection/
+├── detector.py   # 的の検出(detect_target，Target)
+├── layout.py     # 点数の配置
+├── tracker.py    # 動画で的を追い続ける(TargetTracker)
+├── draw.py       # 検出結果の描画
+├── pose.py       # 的に対するカメラの位置と向き
+├── camera.py     # カメラや動画からリアルタイムで検出するアプリ
+└── __main__.py   # 画像1枚から検出するコマンド
+calibration/camera.json  # カメラ(Anker PowerConf C200，1280×720)の内部パラメータ．pose.py で使う
+```
+
+## セットアップ
+Python 3.12 で確かめている．
+```
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+以下のコマンドはリポジトリの直下で，`PYTHONPATH=src` を付けて実行する．
+
+## 実行
+### カメラからリアルタイムで
+```
+PYTHONPATH=src python -m target_detection.camera                   # カメラ 0 番
+PYTHONPATH=src python -m target_detection.camera --source 1        # カメラ 1 番
+PYTHONPATH=src python -m target_detection.camera --source video.mp4 --output out.mp4   # 動画から
+PYTHONPATH=src python -m target_detection.camera --no-window --print   # 画面を出さず，結果を表示する
+```
+- 画面の上の帯が緑の `TARGET` なら的が見つかった，赤の `NO TARGET` なら見つからない．q か Esc で終わる．
+- 映像が 1280×720 なら，左下に的に対するカメラの位置と向きも出す(`--no-pose` で切る)．
+- `--help` でほかの指定を見られる．
+
+### 画像1枚から
+```
+PYTHONPATH=src python -m target_detection image.png -o result.png
+```
+
+## Python から使う
+```python
+import cv2
+from target_detection import TargetTracker, detect_target, draw_target
+
+# 画像1枚
+image = cv2.imread("image.png")
+target = detect_target(image)  # 見つからなければ None
+if target is not None:
+    print(target.center)                  # 的の中心 (x, y)
+    print(target.region_at(640, 360))     # 画素 (640, 360) の (輪, 区画, 点数)．的の外なら None
+    cv2.imwrite("result.png", draw_target(image, target))
+
+# 動画やカメラ(前のフレームの結果を使い，速く，揺れを抑える)
+tracker = TargetTracker()
+capture = cv2.VideoCapture(0)
+while True:
+    ok, frame = capture.read()
+    if not ok:
+        break
+    target = tracker.update(frame)  # 見つからなければ None
+```
+
+### Target でできること
+座標はすべて，渡した画像の画素座標(x が右，y が下)．中で縮小して処理しても，元の画像の座標に戻して返す．
+
+| | 内容 |
+|---|---|
+| `center` | 的の中心 (x, y) |
+| `region_at(x, y)` | 画素 (x, y) が属する区画を `(輪, 区画, 点数)` で返す．的の外なら `None`．輪は 0 が中心の円(100点)で，外へ 1, 2, 3．中心の円では区画は `None` |
+| `score_map(shape)` | 画像と同じ大きさの配列に，各画素の点数を入れて返す(的の外は 0) |
+| `bounding_box()` | 外縁を囲む長方形 (x, y, 幅, 高さ) |
+| `outline(num)` | 外縁の点列 |
+| `outer_radius(angle)` | 角度(度)の方向の，中心から外縁までの距離 |
+| `line_angles` | 8本の白線の角度(度)．0° が右，90° が下で，時計回りに増える |
+| `center_ellipse` | 中心の円(100点)の楕円(`cv2.fitEllipse` の形) |
+
+ボールの点数を求めるときは，ボールの中心の画素座標を `region_at` に渡す．
+
+### None が返るとき
+崩れた結果を返すより，`None` を返す(的が全部ちゃんと写っているか，写っていないかの2択)．
+- 的が画像に入りきっていない(外縁やすぐ外の黒い縁が画像の端にかかる)
+- 白線が隠れて8本そろわない，手や腕で白線を取り違えた
+- 人が的の前にいて，外縁が隠れている
+
+`TargetTracker` も，見失ったときは前の結果を返さずに `None` を返す．
+
+### カメラの位置と向き
+```python
+from target_detection.pose import estimate_pose, load_camera
+
+camera_matrix, distortion, size = load_camera()  # 1280×720 の画像に使う
+pose = estimate_pose(target, camera_matrix, distortion)
+pose.position       # 的の中心を原点に，正面から見て右が x，上が y，的から手前が z のカメラの位置(cm)
+pose.distance       # カメラから的の中心までの距離(cm)
+pose.viewing_angle  # 正面からのずれ(度)．pose.azimuth は左右，pose.elevation は上下(度)
+```
+`calibration/camera.json` は上のカメラを 1280×720 で使うときの値．別のカメラや解像度では測り直しが要る．
+
+## 速さ
+1280×720 のカメラで，検出だけなら約 20 fps(1枚約 40ms)．長い辺が 800px より大きい画像は縮小して処理する．
+
+## 気を付けること
+- 的全体が，余裕を持って画面に入るように置く．
+- カメラを立ち上げた直後の約3秒は，ピントが合わずぼやけて見つからないことがある．
+- 中心にボールが集まって中心の円が隠れても，白線から中心を求めるのでずれにくい．

@@ -1,0 +1,84 @@
+"""検出結果を画像に描く．"""
+
+import cv2
+import numpy as np
+
+from . import layout
+
+OUTLINE_COLOR = (255, 0, 255)
+LINE_COLOR = (0, 0, 0)
+TEXT_COLOR = (0, 0, 0)
+
+
+def draw_target(image, target):
+    """検出した的の外縁・輪・白線と，各区画の点数を描いた画像を返す．"""
+    out = image.copy()
+    # 1280×720 で，線は 1px(外縁は 2px)，数字は太さ 2px になる大きさ
+    size = max(image.shape[:2])
+    thickness = max(1, round(size / 1000))
+    text_thickness = max(1, round(size / 700))
+    num_rings = len(target.edge_coefs)
+
+    angle = np.linspace(0, 360, 360, endpoint=False)
+    for ring in range(1, num_rings + 1):
+        points = target.point_at(angle, target.edge_radius(ring, angle))
+        color = OUTLINE_COLOR if ring == num_rings else LINE_COLOR
+        width = thickness + 1 if ring == num_rings else thickness
+        cv2.polylines(out, [points.round().astype(np.int32)], True, color, width, cv2.LINE_AA)
+    cv2.ellipse(out, target.center_ellipse, LINE_COLOR, thickness, cv2.LINE_AA)
+
+    disc_radius = max(target.center_ellipse[1]) / 2
+    for a in target.line_angles:
+        start = target.point_at(a, disc_radius)
+        end = target.point_at(a, target.outer_radius(a)[0])
+        cv2.line(out, _int(start), _int(end), LINE_COLOR, thickness, cv2.LINE_AA)
+
+    # 各区画の中央に点数を書く
+    font_scale = size / 1800
+    lines = np.r_[target.line_angles, target.line_angles[0] + 360]
+    for ring in range(1, num_rings + 1):
+        for i in range(layout.NUM_SECTORS):
+            a = (lines[i] + lines[i + 1]) / 2 % 360
+            inner = disc_radius if ring == 1 else target.edge_radius(ring - 1, a)[0]
+            outer = target.edge_radius(ring, a)[0]
+            x, y = _int(target.point_at(a, (inner + outer) / 2))
+            _, _, score = target.region_at(x, y)
+            _put_center_text(out, str(score), (x, y), font_scale, text_thickness)
+    center = _int(target.center)
+    _put_center_text(out, str(layout.CENTER_SCORE), center, font_scale, text_thickness)
+    return out
+
+
+def draw_pose(image, pose, camera_matrix, distortion, axis_cm=15.0):
+    """的の中心に的の座標軸(x 赤・y 緑・z 青，長さ axis_cm)を描き，画面の左下にカメラの位置と向きを書く．"""
+    size = max(image.shape[:2])
+    thickness = max(1, round(size / 500))
+    cv2.drawFrameAxes(image, camera_matrix, distortion, pose.rvec, pose.tvec, axis_cm, thickness)
+    x, y, z = pose.position
+    lines = [
+        f"camera x {x:+.0f}  y {y:+.0f}  z {z:+.0f} cm",
+        f"distance {pose.distance:.0f} cm  angle {pose.viewing_angle:.0f} deg",
+        f"azimuth {pose.azimuth:+.0f} deg  elevation {pose.elevation:+.0f} deg",
+    ]
+    # OpenCV の文字は日本語を描けないので英語にする
+    scale = size / 1280
+    font, font_scale, text_thickness = cv2.FONT_HERSHEY_SIMPLEX, 0.7 * scale, max(1, round(2 * scale))
+    step = int(30 * scale)
+    top = image.shape[0] - step * len(lines) - int(10 * scale)
+    width = max(cv2.getTextSize(t, font, font_scale, text_thickness)[0][0] for t in lines) + int(20 * scale)
+    image[top:, :width] = (0.4 * image[top:, :width]).astype(np.uint8)
+    for i, text in enumerate(lines):
+        cv2.putText(image, text, (int(10 * scale), top + step * (i + 1) - int(8 * scale)), font, font_scale,
+                    (255, 255, 255), text_thickness, cv2.LINE_AA)
+    return image
+
+
+def _int(point):
+    return round(float(point[0])), round(float(point[1]))
+
+
+def _put_center_text(image, text, center, scale, thickness):
+    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    origin = (center[0] - w // 2, center[1] + h // 2)
+    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thickness + 2, cv2.LINE_AA)
+    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, TEXT_COLOR, thickness, cv2.LINE_AA)
