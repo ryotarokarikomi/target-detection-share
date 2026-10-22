@@ -59,6 +59,7 @@ class GameControlsTest(unittest.TestCase):
              patch('target_detection.game.TargetTracker') as target_tracker, \
              patch('target_detection.scoreboard.Scoreboard', return_value=panel), \
              patch('target_detection.game.cv2.namedWindow'), \
+             patch('target_detection.game.cv2.resizeWindow'), \
              patch('target_detection.game.cv2.setMouseCallback'), \
              patch('target_detection.game.cv2.imshow'), \
              patch('target_detection.game.cv2.destroyAllWindows'), \

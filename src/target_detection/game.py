@@ -52,7 +52,10 @@ def run_ball_game(args, open_source, latest_reader):
             panel = Scoreboard(args.font)
         window = 'Darts - Ball Scoring'
         if not args.no_window:
-            cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+            # Keep the score panel/button inside a typical laptop display.
+            # HighGUI maps mouse positions back into the displayed image.
+            cv2.namedWindow(window, cv2.WINDOW_NORMAL)
+            cv2.resizeWindow(window, 1280, 562)
             cv2.setMouseCallback(window, panel.on_mouse)
         started = time.perf_counter()
         final_frame = None
