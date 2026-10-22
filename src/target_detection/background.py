@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from .attachment import AttachmentTracker, AttachedBall
-from .balls import BallCandidate
+from .balls import BallCandidate, detect_balls
 
 
 class RegisteredBoard:
@@ -60,7 +60,19 @@ class RegisteredBoard:
         return cv2.warpAffine(image, matrix, self.size,
                              flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
 
-    def difference(self, image, threshold=22):
+    def correct_illumination(self, image):
+        sample_mask = self.mask[::6, ::6] > 0
+        source = image[::6, ::6][sample_mask].astype(float)
+        reference = self.reference[::6, ::6][sample_mask].astype(float)
+        sq = np.quantile(source, [.2, .5, .8], axis=0)
+        rq = np.quantile(reference, [.2, .5, .8], axis=0)
+        gain = np.clip((rq[2]-rq[0])/np.maximum(sq[2]-sq[0], 10), .7, 1.4)
+        offset = np.clip(rq[1]-gain*sq[1], -35, 35)
+        return np.uint8(np.clip(image.astype(np.float32)*gain+offset, 0, 255))
+
+    def difference(self, image, threshold=22, *, corrected=False):
+        if not corrected:
+            image = self.correct_illumination(image)
         lab = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (3, 3), .7)
         delta = lab.astype(np.float32)-self.lab
         # Robust global illumination correction uses board pixels, not balls.
@@ -103,6 +115,38 @@ def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundnes
     return sorted(candidates, key=lambda c: c.edge_support, reverse=True)
 
 
+def novel_candidates(frame, target, board, image, changed):
+    """Prefer complete foreground objects; use Hough only for unresolved blobs.
+
+    This avoids replacing a stable, filled object's centre with a fluctuating
+    circle fitted to a nearby printed stroke. Empty scenes require no Hough pass.
+    """
+    accepted = foreground_circles(image, changed, board.mask)
+    filled = list(accepted)
+    unresolved = changed.copy()
+    for c in filled:
+        cv2.circle(unresolved, tuple(np.rint(c.center).astype(int)), round(c.radius*1.5), 0, -1)
+    if cv2.countNonZero(unresolved) < max(20, (min(image.shape[:2])*.009)**2*np.pi):
+        return accepted
+    inverse = cv2.invertAffineTransform(board.matrix)
+    for candidate in detect_balls(frame, target):
+        point = inverse[:, :2] @ ((np.array(candidate.center)-[board.x,board.y])*board.scale)+inverse[:, 2]
+        radius = candidate.radius*board.scale/np.sqrt(abs(np.linalg.det(board.matrix[:, :2])))
+        px, py = np.rint(point).astype(int)
+        rr = max(2, round(radius*.65))
+        if px-rr<0 or py-rr<0 or px+rr>=board.width or py+rr>=board.height:
+            continue
+        yy,xx=np.ogrid[-rr:rr+1,-rr:rr+1]
+        fraction = (changed[py-rr:py+rr+1,px-rr:px+rr+1][xx*xx+yy*yy<=rr*rr]>0).mean()
+        if fraction < .6 or candidate.edge_support < .5:
+            continue
+        if any(np.linalg.norm(point-c.center) < 1.3*max(radius,c.radius) for c in filled):
+            continue
+        accepted.append(replace(candidate,center=tuple(point),radius=float(radius),
+                                edge_support=float(fraction+candidate.brightness)))
+    return accepted
+
+
 class NovelBallTracker:
     """Frozen startup background plus continuous .6 s attachment confirmation.
 
@@ -119,7 +163,14 @@ class NovelBallTracker:
         self._last_image = None
         self._startup_time = None
         self._startup = []
+        self._reset_on_return = False
         self.candidates = []
+        self._knn = None
+
+    def _background_model(self):
+        self._knn = cv2.createBackgroundSubtractorKNN(history=200, dist2Threshold=400, detectShadows=True)
+        for _ in range(12):
+            self._knn.apply(self.board.reference, learningRate=.5)
 
     @property
     def confirmed(self):
@@ -130,10 +181,21 @@ class NovelBallTracker:
         return [self.board.to_image(AttachedBall(0, tuple(t.anchor), t.radius, t.first_seen))
                 for t in self.attachments.pending] if self.board else []
 
-    def reset_scores(self):
+    def reset_scores(self, frame=None, target=None):
         self.attachments.pending.clear()
+        if frame is not None:
+            if target is None or self.board is None:
+                self._reset_on_return = True
+            else:
+                aligned = self.board.align(frame)
+                if aligned is not None:
+                    self._last_image = aligned
+                else:
+                    self._reset_on_return = True
         if self._last_image is not None:
+            self.board.reference = self._last_image.copy()
             self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self._last_image, cv2.COLOR_BGR2LAB), (3, 3), .7)
+            self._background_model()
 
     def update(self, frame, target, timestamp):
         self.timestamp = timestamp
@@ -153,6 +215,13 @@ class NovelBallTracker:
             self.attachments.missing(timestamp)
             return []
         self._last_image = image
+        if self._reset_on_return:
+            self.board.reference = image.copy()
+            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (3, 3), .7)
+            self._reset_on_return = False
+            self._background_model()
+            self.status = 'tracking'
+            return []
         if self._startup_time is not None:
             self._startup.append(image)
             self._startup = self._startup[-8:]
@@ -160,12 +229,19 @@ class NovelBallTracker:
             if timestamp-self._startup_time < .6 or len(self._startup) < 5:
                 return []
             median = np.median(self._startup, axis=0).astype(np.uint8)
+            self.board.reference = median
             self.board.lab = cv2.GaussianBlur(cv2.cvtColor(median, cv2.COLOR_BGR2LAB), (3, 3), .7)
             self._startup_time = None
             self._startup.clear()
+            self._background_model()
             return []
-        changed = self.board.difference(image)
-        accepted = foreground_circles(image, changed, self.board.mask)
+        corrected = self.board.correct_illumination(image)
+        changed = self.board.difference(corrected, 18, corrected=True)
+        adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
+        adaptive = cv2.morphologyEx(adaptive, cv2.MORPH_OPEN,
+                                   cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+        changed = cv2.bitwise_or(changed, adaptive)
+        accepted = novel_candidates(frame, target, self.board, image, changed)
         self.candidates = accepted
         self.status = 'tracking'
         return [self.board.to_image(b) for b in self.attachments.update(accepted, timestamp)]

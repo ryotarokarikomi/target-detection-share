@@ -43,9 +43,10 @@ class Scoreboard:
 
         text(28, 22, 'ダーツ スコア', 24)
         text(28, 60, f'プレー {keeper.session}  /  確定 {len(keeper.events)}投', 16, '#a9b8ca')
+        text(28, 82, f'開始時の得点 {keeper.initial_score} 点  /  Q: 終了', 16, '#a9b8ca')
         d.rounded_rectangle((20, 104, 340, 263), radius=16, fill='#1b3048')
         text(40, 116, '今回の得点', 20, '#a9b8ca')
-        text(38, 145, f'+{keeper.events[-1].score}' if keeper.events else '--', 64, '#65e0bd')
+        text(38, 145, f'+{keeper.events[-1].score}' if keeper.events else '+0', 64, '#65e0bd')
         text(276, 206, '点', 20)
         d.rounded_rectangle((20, 282, 340, 467), radius=16, fill='#203f52')
         text(40, 296, '累積得点', 20, '#bcd7de')

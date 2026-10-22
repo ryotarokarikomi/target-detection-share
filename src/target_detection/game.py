@@ -70,7 +70,7 @@ def run_ball_game(args, open_source, latest_reader):
                     if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                         break
                     if key in (ord('r'), ord('R')) or panel.consume_reset():
-                        tracker.reset_scores()
+                        tracker.reset_scores(final_frame, target)
                         keeper.reset()
                 break
             final_frame = frame
@@ -118,7 +118,7 @@ def run_ball_game(args, open_source, latest_reader):
             if key in (ord('q'), 27):
                 break
             if key in (ord('r'), ord('R')) or panel is not None and panel.consume_reset():
-                tracker.reset_scores()
+                tracker.reset_scores(frame, target)
                 keeper.reset()
             if not args.no_window and cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 break
