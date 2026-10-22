@@ -60,6 +60,17 @@ class AttachmentTest(unittest.TestCase):
         tracker.reset()
         self.assertEqual(tracker.update([], 0), [])
 
+    def test_non_integer_frame_rate_and_intermittent_observations(self):
+        tracker = AttachmentTracker()
+        candidate = BallCandidate((50, 50), 10)
+        fps = 24.99851199333373
+        hits = []
+        for i in range(0, 50, 2):
+            if i == 6:
+                continue
+            hits += tracker.update([candidate], i / fps)
+        self.assertEqual(len(hits), 1)
+
 
 class ScoreKeeperTest(unittest.TestCase):
     def setUp(self):

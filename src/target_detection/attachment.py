@@ -32,7 +32,7 @@ class _Track:
 
 class AttachmentTracker:
     """Image-independent persistence filter, in registered board pixels."""
-    def __init__(self, confirm_seconds=0.6, max_gap=0.16):
+    def __init__(self, confirm_seconds=0.6, max_gap=0.18):
         if confirm_seconds <= 0 or max_gap <= 0:
             raise ValueError('Confirmation duration and maximum gap must be positive')
         self.confirm_seconds = confirm_seconds
@@ -84,7 +84,7 @@ class AttachmentTracker:
             times = np.array([s[0] for s in track.samples])
             # Sparse sightings separated by gaps do not prove continuous presence.
             coverage = np.minimum(np.diff(times), 0.08).sum() / max(duration, 1e-9)
-            if coverage < 0.8:
+            if coverage + 1e-3 < 0.8:
                 continue
             center = tuple(np.median([s[1] for s in track.samples], axis=0))
             ball = AttachedBall(self._next_id, center,
@@ -105,10 +105,12 @@ class BallTracker:
     already visible at startup. Subsequent arrivals can also be supported by
     registered colour changes relative to the first observed image.
     """
-    def __init__(self, confirm_seconds=0.6, *, use_change=True, use_appearance=True):
+    def __init__(self, confirm_seconds=0.6, *, use_change=True, use_appearance=True,
+                 analysis_interval=0.075):
         self.attachments = AttachmentTracker(confirm_seconds)
         self.use_change = use_change
         self.use_appearance = use_appearance
+        self.analysis_interval = analysis_interval
         self.reset()
 
     def reset(self):
@@ -118,6 +120,7 @@ class BallTracker:
         self.candidates = []
         self.last_matrix = None
         self.timestamp = 0.0
+        self._last_analysis = float('-inf')
 
     def _initialize(self, frame, target):
         x, y, w, h = target.bounding_box()
@@ -191,6 +194,12 @@ class BallTracker:
             self.status = 'no_target'
             self.attachments.missing(timestamp)
             return []
+        # Board tracking/display still run every frame. Ball appearance is
+        # sampled at <=13.3Hz to leave time for display and recording at 25fps.
+        # Confirmation uses source timestamps, never the number of video frames.
+        if self.status == 'tracking' and timestamp - self._last_analysis < self.analysis_interval:
+            return []
+        self._last_analysis = timestamp
         if self.reference is None:
             self._initialize(frame, target)
         aligned = self._align(frame)
