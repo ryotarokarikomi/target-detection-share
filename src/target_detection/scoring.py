@@ -17,14 +17,17 @@ class ScoreEvent:
 
 
 class ScoreKeeper:
-    def __init__(self):
+    def __init__(self, initial_score=0):
+        if not isinstance(initial_score, int) or initial_score < 0:
+            raise ValueError('Initial score must be a non-negative integer')
         self.session = 1
+        self.initial_score = initial_score
         self.events = []
         self._counted = set()
 
     @property
     def total(self):
-        return self.events[-1].total if self.events else 0
+        return self.events[-1].total if self.events else self.initial_score
 
     def add(self, ball, target, timestamp):
         """Score a confirmed ball once using the existing region_at API."""
@@ -41,10 +44,14 @@ class ScoreKeeper:
         return event
 
     def reset(self):
-        """Start a new session; callers also reset the ball tracker."""
+        """Clear the score while retaining IDs of balls already counted.
+
+        The tracker must also ignore objects visible at reset, including pending
+        ones. Neither action rewinds a video or removes balls from the board.
+        """
         self.session += 1
+        self.initial_score = 0
         self.events.clear()
-        self._counted.clear()
 
 
 class EventWriter:

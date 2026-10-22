@@ -8,6 +8,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 class Scoreboard:
+    RESET_RECT = (1300, 668, 1620, 712)
+
     def __init__(self, font=None):
         choices = [font] if font else [
             'C:/Windows/Fonts/YuGothM.ttc', 'C:/Windows/Fonts/meiryo.ttc',
@@ -20,6 +22,17 @@ class Scoreboard:
         self.fonts = {size: ImageFont.truetype(self.font_path, size) for size in (16, 20, 24, 32, 64, 80)}
         self._key = None
         self._panel = None
+        self._reset_requested = False
+
+    def on_mouse(self, event, x, y, flags=None, userdata=None):
+        x0, y0, x1, y1 = self.RESET_RECT
+        if event == cv2.EVENT_LBUTTONUP and x0 <= x <= x1 and y0 <= y <= y1:
+            self._reset_requested = True
+
+    def consume_reset(self):
+        requested = self._reset_requested
+        self._reset_requested = False
+        return requested
 
     def _make_panel(self, keeper, status, pending):
         image = Image.new('RGB', (360, 720), '#101b2d')
@@ -47,8 +60,11 @@ class Scoreboard:
         message = {'no_target': '的を確認できません', 'unaligned': '位置合わせを確認中',
                    'waiting': '的を探しています'}.get(status,
                     '付着を確認中' if pending else '次のボールを待っています')
-        text(28, 657, message, 16, '#f2c76d' if pending or status != 'tracking' else '#65e0bd')
-        text(28, 687, 'R: 新しいプレー   Q / Esc: 終了', 16, '#a9b8ca')
+        if status == 'initializing':
+            message = '開始時の背景を記録中'
+        text(28, 645, message, 16, '#f2c76d' if pending or status != 'tracking' else '#65e0bd')
+        d.rounded_rectangle((20, 668, 340, 712), radius=10, fill='#355772', outline='#82a8bc')
+        text(96, 676, '得点リセット [R]', 20)
         return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
     def draw(self, frame, tracker, keeper):
@@ -67,14 +83,14 @@ class Scoreboard:
                 color = (189, 224, 101) if confirmed else (109, 199, 242)
                 cv2.circle(view, center, radius, color, 2, cv2.LINE_AA)
                 event = scores.get(ball.ball_id)
-                label = f'#{event.throw} +{event.score}' if event else 'CHECK'
+                label = f'#{event.throw} +{event.score}' if event else ('SAVED' if confirmed else 'CHECK')
                 label_x = min(max(4, center[0] + radius + 5), 1150)
                 label_y = max(30, center[1] - radius - 3)
                 cv2.putText(view, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.65, (12, 21, 32), 4, cv2.LINE_AA)
                 cv2.putText(view, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.65, color, 2, cv2.LINE_AA)
-        key = (keeper.session, len(keeper.events), tracker.status, bool(tracker.pending))
+        key = (keeper.session, keeper.total, len(keeper.events), tracker.status, bool(tracker.pending))
         if key != self._key:
             self._panel = self._make_panel(keeper, tracker.status, bool(tracker.pending))
             self._key = key
