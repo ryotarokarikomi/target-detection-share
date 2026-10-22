@@ -8,12 +8,13 @@ import time
 import cv2
 import numpy as np
 
-from .attachment import BallTracker
+from .background import NovelBallTracker
 from .scoring import EventWriter, ScoreKeeper
 from .tracker import TargetTracker
 
 
 def run_ball_game(args, open_source, latest_reader):
+    cv2.setNumThreads(2)
     if args.confirm_seconds <= 0:
         raise ValueError('--confirm-seconds must be positive')
     is_file = not args.source.isdigit() and '://' not in args.source
@@ -25,7 +26,7 @@ def run_ball_game(args, open_source, latest_reader):
 
     capture = writer = event_writer = None
     times = []
-    keeper, tracker = ScoreKeeper(), BallTracker(args.confirm_seconds)
+    keeper, tracker = ScoreKeeper(args.initial_score), NovelBallTracker(args.confirm_seconds)
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
     started = time.perf_counter()
@@ -49,12 +50,30 @@ def run_ball_game(args, open_source, latest_reader):
         if not args.no_window or args.output:
             from .scoreboard import Scoreboard
             panel = Scoreboard(args.font)
+        window = 'Darts - Ball Scoring'
+        if not args.no_window:
+            cv2.namedWindow(window, cv2.WINDOW_AUTOSIZE)
+            cv2.setMouseCallback(window, panel.on_mouse)
         started = time.perf_counter()
+        final_frame = None
+        playback_elapsed = 0.
         while True:
             frame_started = time.perf_counter()
             ok, frame = capture.read()
             if not ok:
+                playback_elapsed = time.perf_counter() - started
+                # End-of-file is an interactive still image, never new evidence
+                # of attachment. Recording/metrics contain decoded frames only.
+                while is_file and not args.no_window and final_frame is not None:
+                    cv2.imshow(window, panel.draw(final_frame, tracker, keeper))
+                    key = cv2.waitKey(30) & 0xff
+                    if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+                        break
+                    if key in (ord('r'), ord('R')) or panel.consume_reset():
+                        tracker.reset_scores()
+                        keeper.reset()
                 break
+            final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started
             t0 = time.perf_counter()
             if args.no_track:
@@ -88,7 +107,7 @@ def run_ball_game(args, open_source, latest_reader):
                             raise ValueError(f'動画を書き込めません: {args.output}')
                     writer.write(shown)
                 if not args.no_window:
-                    cv2.imshow('Darts - Ball Scoring', shown)
+                    cv2.imshow(window, shown)
                     key = cv2.waitKey(1) & 0xff
             render_ms = (time.perf_counter() - render_started) * 1000
             work_ms = (time.perf_counter() - frame_started) * 1000
@@ -98,9 +117,11 @@ def run_ball_game(args, open_source, latest_reader):
                           'total': keeper.total})
             if key in (ord('q'), 27):
                 break
-            if key in (ord('r'), ord('R')):
-                tracker.reset()
+            if key in (ord('r'), ord('R')) or panel is not None and panel.consume_reset():
+                tracker.reset_scores()
                 keeper.reset()
+            if not args.no_window and cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
+                break
             if args.realtime and is_file:
                 delay = frames / rate - (time.perf_counter() - started)
                 if delay > 0:
@@ -116,7 +137,7 @@ def run_ball_game(args, open_source, latest_reader):
             event_writer.close()
         if not args.no_window:
             cv2.destroyAllWindows()
-    elapsed = time.perf_counter() - started
+    elapsed = playback_elapsed or time.perf_counter() - started
     if frames:
         work = [t['work_ms'] for t in times]
         summary = {'frames': frames, 'source_fps': rate, 'elapsed_seconds': elapsed,
