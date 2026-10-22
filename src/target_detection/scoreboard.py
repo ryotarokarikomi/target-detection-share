@@ -59,7 +59,7 @@ class Scoreboard:
             text(109, y, f'+{event.score}', 20, '#65e0bd')
             text(222, y, f'計 {event.total}', 20)
         message = {'no_target': '的を確認できません', 'unaligned': '位置合わせを確認中',
-                   'waiting': '的を探しています'}.get(status,
+                   'waiting': '的を探しています', 'finished': '動画終了：リセット / Qで終了'}.get(status,
                     '付着を確認中' if pending else '次のボールを待っています')
         if status == 'initializing':
             message = '開始時の背景を記録中'
@@ -76,7 +76,7 @@ class Scoreboard:
         left, top = (1280 - width) // 2, (720 - height) // 2
         view[top:top + height, left:left + width] = cv2.resize(frame, (width, height))
         scores = {e.ball_id: e for e in keeper.events}
-        if tracker.status == 'tracking':
+        if tracker.status in ('tracking', 'finished'):
             visible_pending = [b for b in tracker.pending if tracker.timestamp - b.first_seen >= 0.2]
             for ball, confirmed in [(b, False) for b in visible_pending] + [(b, True) for b in tracker.confirmed]:
                 center = tuple(np.rint(np.array(ball.center) * scale + [left, top]).astype(int))

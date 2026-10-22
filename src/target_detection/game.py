@@ -64,14 +64,17 @@ def run_ball_game(args, open_source, latest_reader):
                 playback_elapsed = time.perf_counter() - started
                 # End-of-file is an interactive still image, never new evidence
                 # of attachment. Recording/metrics contain decoded frames only.
-                while is_file and not args.no_window and final_frame is not None:
+                if is_file and not args.no_window and final_frame is not None:
+                    tracker.status = 'finished'
                     cv2.imshow(window, panel.draw(final_frame, tracker, keeper))
+                while is_file and not args.no_window and final_frame is not None:
                     key = cv2.waitKey(30) & 0xff
                     if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                         break
                     if key in (ord('r'), ord('R')) or panel.consume_reset():
                         tracker.reset_scores(final_frame, target)
                         keeper.reset()
+                        cv2.imshow(window, panel.draw(final_frame, tracker, keeper))
                 break
             final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started

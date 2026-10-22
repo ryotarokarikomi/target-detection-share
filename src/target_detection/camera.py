@@ -129,7 +129,7 @@ def main():
         run_ball_game(args, open_source, LatestFrameReader)
         return
     if args.realtime or args.events or args.metrics or args.font or args.initial_score:
-        parser.error("--realtime / --events / --metrics / --font には --balls が必要です")
+        parser.error("--realtime / --events / --metrics / --font / --initial-score には --balls が必要です")
 
     capture = open_source(args.source, args.width, args.height)
     # 動画ファイルはすべてのフレームを順に処理し，カメラや配信は最新のフレームだけを処理する
