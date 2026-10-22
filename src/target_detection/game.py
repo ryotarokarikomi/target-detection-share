@@ -1,0 +1,131 @@
+"""Optional scored-ball application; the original camera mode is unchanged."""
+
+import json
+from pathlib import Path
+import sys
+import time
+
+import cv2
+import numpy as np
+
+from .attachment import BallTracker
+from .scoring import EventWriter, ScoreKeeper
+from .tracker import TargetTracker
+
+
+def run_ball_game(args, open_source, latest_reader):
+    if args.confirm_seconds <= 0:
+        raise ValueError('--confirm-seconds must be positive')
+    is_file = not args.source.isdigit() and '://' not in args.source
+    paths = [Path(p).resolve() for p in (args.output, args.events, args.metrics) if p]
+    if len(paths) != len(set(paths)) or is_file and Path(args.source).resolve() in paths:
+        raise ValueError('入力動画と各出力ファイルは別のパスにしてください')
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    capture = writer = event_writer = None
+    times = []
+    keeper, tracker = ScoreKeeper(), BallTracker(args.confirm_seconds)
+    target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
+    frames, found = 0, 0
+    started = time.perf_counter()
+    try:
+        # The original V4L2-only camera opener remains untouched. This added
+        # mode also supports Windows cameras using the native backend.
+        if sys.platform == 'win32' and args.source.isdigit():
+            capture = cv2.VideoCapture(int(args.source), cv2.CAP_DSHOW)
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+            if not capture.isOpened():
+                raise ValueError(f'開けません: {args.source}')
+        else:
+            capture = open_source(args.source, args.width, args.height)
+        rate = (capture.get(cv2.CAP_PROP_FPS) if is_file else 0) or 30
+        if not is_file:
+            capture = latest_reader(capture)
+        if args.events:
+            event_writer = EventWriter(args.events)
+        panel = None
+        if not args.no_window or args.output:
+            from .scoreboard import Scoreboard
+            panel = Scoreboard(args.font)
+        started = time.perf_counter()
+        while True:
+            frame_started = time.perf_counter()
+            ok, frame = capture.read()
+            if not ok:
+                break
+            timestamp = frames / rate if is_file else time.perf_counter() - started
+            t0 = time.perf_counter()
+            if args.no_track:
+                target_tracker.last = None
+            try:
+                target = target_tracker.update(frame)
+            except cv2.error as error:
+                print(f'{frames + 1}: 的検出エラー: {error}', file=sys.stderr)
+                target = target_tracker.last = None
+            new_balls = tracker.update(frame, target, timestamp)
+            for ball in new_balls:
+                event = keeper.add(ball, target, timestamp)
+                if event is not None:
+                    if event_writer:
+                        event_writer.write(event)
+                    print(f'{event.timestamp:.2f}s  {event.throw}投目: +{event.score}点  合計 {event.total}点', flush=True)
+            process_ms = (time.perf_counter() - t0) * 1000
+            frames += 1
+            found += target is not None
+            if args.print:
+                print(f'{frames}: {tracker.status} 確定 {len(keeper.events)}球 合計 {keeper.total}点')
+            render_started = time.perf_counter()
+            key = -1
+            if panel is not None:
+                shown = panel.draw(frame, tracker, keeper)
+                if args.output:
+                    if writer is None:
+                        writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*'mp4v'),
+                                                 rate, shown.shape[1::-1])
+                        if not writer.isOpened():
+                            raise ValueError(f'動画を書き込めません: {args.output}')
+                    writer.write(shown)
+                if not args.no_window:
+                    cv2.imshow('Darts - Ball Scoring', shown)
+                    key = cv2.waitKey(1) & 0xff
+            render_ms = (time.perf_counter() - render_started) * 1000
+            work_ms = (time.perf_counter() - frame_started) * 1000
+            times.append({'frame': frames - 1, 'timestamp': timestamp,
+                          'processing_ms': process_ms, 'render_ms': render_ms, 'work_ms': work_ms,
+                          'target_found': target is not None, 'status': tracker.status,
+                          'total': keeper.total})
+            if key in (ord('q'), 27):
+                break
+            if key in (ord('r'), ord('R')):
+                tracker.reset()
+                keeper.reset()
+            if args.realtime and is_file:
+                delay = frames / rate - (time.perf_counter() - started)
+                if delay > 0:
+                    time.sleep(delay)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if capture is not None:
+            capture.release()
+        if writer is not None:
+            writer.release()
+        if event_writer is not None:
+            event_writer.close()
+        if not args.no_window:
+            cv2.destroyAllWindows()
+    elapsed = time.perf_counter() - started
+    if frames:
+        work = [t['work_ms'] for t in times]
+        summary = {'frames': frames, 'source_fps': rate, 'elapsed_seconds': elapsed,
+                   'wall_fps': frames / elapsed, 'processing_capacity_fps': 1000 / np.mean(work),
+                   'mean_work_ms': float(np.mean(work)), 'p95_work_ms': float(np.percentile(work, 95)),
+                   'max_work_ms': float(np.max(work)), 'target_found_frames': found,
+                   'throws': len(keeper.events), 'total': keeper.total,
+                   'realtime_pacing': args.realtime}
+        print(f'{frames} フレーム / {frames / elapsed:.1f} fps / {len(keeper.events)}投 / 合計 {keeper.total}点')
+        if args.metrics:
+            Path(args.metrics).write_text(json.dumps({'summary': summary, 'frames': times},
+                                                    ensure_ascii=False, indent=2), encoding='utf-8')

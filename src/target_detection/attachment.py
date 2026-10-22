@@ -117,6 +117,7 @@ class BallTracker:
         self.status = 'waiting'
         self.candidates = []
         self.last_matrix = None
+        self.timestamp = 0.0
 
     def _initialize(self, frame, target):
         x, y, w, h = target.bounding_box()
@@ -184,6 +185,7 @@ class BallTracker:
                 for t in self.attachments.pending]
 
     def update(self, frame, target, timestamp):
+        self.timestamp = timestamp
         self.candidates = []
         if target is None:
             self.status = 'no_target'

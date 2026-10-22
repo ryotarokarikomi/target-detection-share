@@ -116,7 +116,19 @@ def main():
     parser.add_argument("--no-window", action="store_true", help="ウィンドウを出さない")
     parser.add_argument("--print", action="store_true", help="フレームごとに中心と外接矩形(とカメラの位置)を表示する")
     parser.add_argument("--no-pose", action="store_true", help="カメラの位置と向きを求めない")
+    parser.add_argument("--balls", action="store_true", help="付着したボールを認識して累積得点を表示する")
+    parser.add_argument("--realtime", action="store_true", help="--balls 時に動画を元のフレームレートで再生する")
+    parser.add_argument("--events", help="--balls の得点イベントCSV保存先")
+    parser.add_argument("--metrics", help="--balls の処理時間JSON保存先")
+    parser.add_argument("--font", help="得点画面の日本語フォント(TTF/TTC/OTF)")
+    parser.add_argument("--confirm-seconds", type=float, default=0.6, help="付着確認の最短秒数(既定: 0.6)")
     args = parser.parse_args()
+    if args.balls:
+        from .game import run_ball_game
+        run_ball_game(args, open_source, LatestFrameReader)
+        return
+    if args.realtime or args.events or args.metrics or args.font:
+        parser.error("--realtime / --events / --metrics / --font には --balls が必要です")
 
     capture = open_source(args.source, args.width, args.height)
     # 動画ファイルはすべてのフレームを順に処理し，カメラや配信は最新のフレームだけを処理する
