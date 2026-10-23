@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import layout
-from .detector import _ellipse_rho
+from .detector import FOURIER_ORDER, _ellipse_rho, _fourier_basis
 
 
 @dataclass(frozen=True)
@@ -36,47 +36,57 @@ class Hit:
 
 
 def to_board(target, x, y):
-    """画素 (x, y) を，仮想の的の (角度, 半径) に直す．"""
+    """画素 (x, y) を，仮想の的の (角度, 半径) に直す．x, y が配列なら，まとめて直した配列を返す．"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    scalar = x.ndim == 0
+    x, y = np.atleast_1d(x), np.atleast_1d(y)
     dx, dy = x - target.center[0], y - target.center[1]
-    distance = float(np.hypot(dx, dy))
-    if distance == 0:
-        return 0.0, 0.0
+    distance = np.hypot(dx, dy)
     a = np.rad2deg(np.arctan2(dy, dx)) % 360
 
+    n = layout.NUM_SECTORS
     lines = target.line_angles
-    i = (np.searchsorted(lines, a, side="right") - 1) % layout.NUM_SECTORS
-    span = (lines[(i + 1) % layout.NUM_SECTORS] - lines[i]) % 360
-    sector = (i - target.sector_offset) % layout.NUM_SECTORS
-    angle = (sector + (a - lines[i]) % 360 / span) * 360 / layout.NUM_SECTORS
+    i = (np.searchsorted(lines, a, side="right") - 1) % n
+    span = (lines[(i + 1) % n] - lines[i]) % 360
+    sector = (i - target.sector_offset) % n
+    angle = (sector + (a - lines[i]) % 360 / span) * 360 / n
 
-    # 中心の円の中は楕円の大きさに対する割合で，外は境目の間を直線で結んで伸び縮みさせる
-    rho = float(_ellipse_rho(target.center_ellipse, np.array([[x, y]], float))[0])
-    if rho < 1:
-        return float(angle), layout.DISC_EDGE * rho
-    edges = [float(np.ravel(target.edge_radius(ring, a))[0]) for ring in range(1, len(target.edge_coefs) + 1)]
-    radius = np.interp(distance, [distance / rho] + edges, (layout.DISC_EDGE,) + layout.RING_EDGES)
-    return float(angle), float(radius)
+    # 中心の円の中は楕円の大きさに対する割合で，外は境目の間を直線で結んで伸び縮みさせる(np.interp と同じく，外縁の外は 1)
+    rho = _ellipse_rho(target.center_ellipse, np.stack([x, y], 1))
+    knots = np.column_stack([distance / np.maximum(rho, 1e-9),
+                             _fourier_basis(np.deg2rad(a), FOURIER_ORDER) @ target.edge_coefs.T])
+    values = (layout.DISC_EDGE,) + layout.RING_EDGES
+    radius = np.full(len(x), values[-1])
+    for k in reversed(range(len(values) - 1)):  # 内側の区間ほど後で上書きする
+        inside = distance < knots[:, k + 1]
+        f = np.clip((distance - knots[:, k]) / np.maximum(knots[:, k + 1] - knots[:, k], 1e-9), 0, 1)
+        radius[inside] = (values[k] + f * (values[k + 1] - values[k]))[inside]
+    radius = np.where(rho < 1, layout.DISC_EDGE * rho, radius)
+    angle, radius = np.where(distance == 0, 0.0, angle), np.where(distance == 0, 0.0, radius)
+    return (float(angle[0]), float(radius[0])) if scalar else (angle, radius)
 
 
 def from_board(target, angle, radius):
-    """仮想の的の (角度, 半径) を，今の的(Target)の画素 (x, y) に戻す(to_board の逆)．"""
+    """仮想の的の (角度, 半径) を，今の的(Target)の画素 (x, y) に戻す(to_board の逆)．配列なら，まとめて戻した配列を返す．"""
+    angle, radius = np.asarray(angle, float), np.asarray(radius, float)
+    scalar = angle.ndim == 0
+    angle, radius = np.atleast_1d(angle), np.atleast_1d(radius)
     n = layout.NUM_SECTORS
-    sector, f = divmod(angle / (360 / n), 1)
+    sector, f = np.divmod(angle / (360 / n), 1)
     lines = target.line_angles
-    i = (int(sector) + target.sector_offset) % n
+    i = (sector.astype(int) + target.sector_offset) % n
     a = (lines[i] + f * ((lines[(i + 1) % n] - lines[i]) % 360)) % 360
     t = np.deg2rad(a)
-    center, direction = np.asarray(target.center, float), np.array([np.cos(t), np.sin(t)])
+    center, direction = np.asarray(target.center, float), np.stack([np.cos(t), np.sin(t)], 1)
     # その向きの上で，to_board の半径が radius になる距離を二分法で探す(to_board の半径は距離について増えていく)
-    low, high = 0.0, 2 * float(np.ravel(target.outer_radius(a))[0])
+    low, high = np.zeros(len(a)), 2 * (_fourier_basis(t, FOURIER_ORDER) @ target.edge_coefs[-1])
     for _ in range(40):
         middle = (low + high) / 2
-        if to_board(target, *(center + middle * direction))[1] < radius:
-            low = middle
-        else:
-            high = middle
-    x, y = center + (low + high) / 2 * direction
-    return float(x), float(y)
+        points = center + middle[:, None] * direction
+        below = to_board(target, points[:, 0], points[:, 1])[1] < radius
+        low, high = np.where(below, middle, low), np.where(below, high, middle)
+    x, y = (center + ((low + high) / 2)[:, None] * direction).T
+    return (float(x[0]), float(y[0])) if scalar else (x, y)
 
 
 def _image_angle(target, x, y):
@@ -106,9 +116,8 @@ class VirtualBoard:
 
     def balls_in_image(self, target):
         """ためたボールを，今の的(Target)の画素の (ball_id, (x, y), 半径) の一覧にして返す．"""
-        balls = []
-        for hit in self.hits:
-            x, y = from_board(target, hit.angle, hit.radius)
-            outer = float(np.ravel(target.outer_radius(_image_angle(target, x, y)))[0])
-            balls.append((hit.ball_id, (x, y), hit.size * outer))
-        return balls
+        if not self.hits:
+            return []
+        xs, ys = from_board(target, [h.angle for h in self.hits], [h.radius for h in self.hits])
+        outer = target.outer_radius(_image_angle(target, xs, ys))
+        return [(h.ball_id, (float(x), float(y)), h.size * float(r)) for h, x, y, r in zip(self.hits, xs, ys, outer)]

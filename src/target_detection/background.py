@@ -180,9 +180,9 @@ AWAY_MIN_SIZE = .035
 
 
 def _to_board_pixels(board, point):
-    """Image pixels to the registered pixels of board (inverse of RegisteredBoard.to_image)."""
+    """Image pixels (one point or rows of points) to the registered pixels of board (inverse of RegisteredBoard.to_image)."""
     inverse = cv2.invertAffineTransform(board.matrix)
-    return inverse[:, :2] @ ((np.asarray(point)-[board.x, board.y])*board.scale)+inverse[:, 2]
+    return ((np.asarray(point, float)-[board.x, board.y])*board.scale) @ inverse[:, :2].T+inverse[:, 2]
 
 
 class NovelBallTracker:
@@ -284,10 +284,9 @@ class NovelBallTracker:
         if previous is None:
             return []
         old_board, old_target = previous
-        angles = np.arange(0, 360, 22.5)
-        points = [(a, r) for a in angles for r in (.3, .55, .8, 1.)]
-        old_points = np.float32([_to_board_pixels(old_board, from_board(old_target, a, r)) for a, r in points])
-        new_points = np.float32([_to_board_pixels(self.board, from_board(target, a, r)) for a, r in points])
+        angles, radii = np.meshgrid(np.arange(0, 360, 22.5), (.3, .55, .8, 1.))
+        old_points = np.float32(_to_board_pixels(old_board, np.column_stack(from_board(old_target, angles.ravel(), radii.ravel()))))
+        new_points = np.float32(_to_board_pixels(self.board, np.column_stack(from_board(target, angles.ravel(), radii.ravel()))))
         homography, _ = cv2.findHomography(old_points, new_points)
         if homography is None:
             return []
