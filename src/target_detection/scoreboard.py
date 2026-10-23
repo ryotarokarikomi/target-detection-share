@@ -68,6 +68,8 @@ class Scoreboard:
                     '付着を確認中' if pending else '次のボールを待っています')
         if status == 'initializing':
             message = '開始時の背景を記録中'
+        elif status == 'relocating':
+            message = '的が動いたので背景を記録し直し中'
         text(28, 645, message, 16, '#f2c76d' if pending or status != 'tracking' else '#65e0bd')
         d.rounded_rectangle((20, 668, 340, 712), radius=10, fill='#355772', outline='#82a8bc')
         text(96, 676, '得点リセット [R]', 20)

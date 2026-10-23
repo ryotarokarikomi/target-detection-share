@@ -178,7 +178,8 @@ class NovelBallTracker:
     Resetting scores rebases the background on the last aligned frame so objects
     visible at reset, including unconfirmed ones, cannot become a new throw.
     """
-    def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640):
+    def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640,
+                 virtual=None, rebuild_seconds=.5):
         if analysis_max_side < 256:
             raise ValueError('Ball analysis size must be at least 256 pixels')
         self.attachments = AttachmentTracker(confirm_seconds)
@@ -195,6 +196,14 @@ class NovelBallTracker:
         self.candidates = []
         self._knn = None
         self._reserved = None
+        # When the board cannot be aligned for rebuild_seconds (the target or camera moved, or the
+        # target left the view and came back elsewhere), record the background again at the current
+        # pose. Balls already scored are carried over from the virtual board (virtual_board.VirtualBoard),
+        # which keeps them relative to the target, so they are not counted twice.
+        self.virtual = virtual
+        self.rebuild_seconds = rebuild_seconds
+        self._unaligned_since = None
+        self._relocating = False
 
     def _background_model(self):
         self._knn = cv2.createBackgroundSubtractorKNN(history=200, dist2Threshold=400, detectShadows=True)
@@ -218,6 +227,35 @@ class NovelBallTracker:
             self._reserved |= patch
         if balls:
             self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self.board.reference, cv2.COLOR_BGR2LAB), (3, 3), .7)
+
+    def _rebuild(self, frame, target, timestamp):
+        """Start recording the background again at the current pose (see __init__)."""
+        self.board = RegisteredBoard(frame, target, max_side=self.analysis_max_side)
+        self._startup_time = timestamp
+        self._startup = []
+        self._relocating = True
+        self._unaligned_since = None
+        self._reset_on_return = False  # the new background already includes everything visible
+        self.attachments.pending.clear()
+        self.attachments.confirmed = []  # their coordinates belong to the old board
+        self._reserved = None
+
+    def _carry_over(self, target):
+        """Scored balls become confirmed balls of the new board, keeping their IDs.
+
+        They are already in the new background; confirming them also stops nearby
+        changes from becoming a new ball and keeps the adaptive model off them.
+        """
+        if self.virtual is None:
+            return
+        inverse = cv2.invertAffineTransform(self.board.matrix)
+        scale = self.board.scale/np.sqrt(abs(np.linalg.det(self.board.matrix[:, :2])))
+        self._reserved = np.zeros(self.board.mask.shape, np.uint8)
+        for ball_id, (x, y), radius in self.virtual.balls_in_image(target):
+            point = inverse[:, :2] @ ((np.array([x, y])-[self.board.x, self.board.y])*self.board.scale)+inverse[:, 2]
+            ball = AttachedBall(ball_id, tuple(point), float(radius*scale), self.timestamp)
+            self.attachments.confirmed.append(ball)
+            cv2.circle(self._reserved, tuple(np.rint(point).astype(int)), round(ball.radius*1.5), 255, -1)
 
     @property
     def confirmed(self):
@@ -260,7 +298,12 @@ class NovelBallTracker:
         if image is None:
             self.status = 'unaligned'
             self.attachments.missing(timestamp)
+            if self._unaligned_since is None:
+                self._unaligned_since = timestamp
+            elif timestamp-self._unaligned_since >= self.rebuild_seconds:
+                self._rebuild(frame, target, timestamp)
             return []
+        self._unaligned_since = None
         self._last_image = image
         if self._reset_on_return:
             self.board.reference = image.copy()
@@ -272,7 +315,7 @@ class NovelBallTracker:
         if self._startup_time is not None:
             self._startup.append(image)
             self._startup = self._startup[-8:]
-            self.status = 'initializing'
+            self.status = 'relocating' if self._relocating else 'initializing'
             if timestamp-self._startup_time < .6 or len(self._startup) < 5:
                 return []
             median = np.median(self._startup, axis=0).astype(np.uint8)
@@ -281,6 +324,9 @@ class NovelBallTracker:
             self._startup_time = None
             self._startup.clear()
             self._background_model()
+            if self._relocating:
+                self._carry_over(target)
+                self._relocating = False
             return []
         corrected = self.board.correct_illumination(image)
         changed = self.board.difference(corrected, 18, corrected=True)

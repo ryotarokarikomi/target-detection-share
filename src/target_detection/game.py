@@ -29,7 +29,8 @@ def run_ball_game(args, open_source, latest_reader):
     times = []
     keeper = ScoreKeeper(args.initial_score)
     board = VirtualBoard()  # where scored balls are, on a front view of the target
-    tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640))
+    tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640),
+                               virtual=board)
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
     started = time.perf_counter()
@@ -97,7 +98,7 @@ def run_ball_game(args, open_source, latest_reader):
             for ball in new_balls:
                 event = keeper.add(ball, target, timestamp)
                 if event is not None:
-                    board.add(event, target)
+                    board.add(event, target, ball.radius)
                     if event_writer:
                         event_writer.write(event)
                     print(f'{event.timestamp:.2f}s  {event.throw}投目: +{event.score}点  合計 {event.total}点', flush=True)
