@@ -32,6 +32,7 @@ class RegisteredBoard:
         cv2.fillPoly(self.mask, [points], 255)
         self.mask = cv2.erode(self.mask, np.ones((3, 3), np.uint8))
         self.small_mask = cv2.resize(self.mask, (256, 256), interpolation=cv2.INTER_NEAREST)
+        self.unsquash = _unsquash(self.mask)
         self.warp = np.eye(2, 3, dtype=np.float32)
         self.matrix = np.eye(2, 3, dtype=float)
 
@@ -90,9 +91,31 @@ class RegisteredBoard:
         return replace(ball, center=tuple(p/self.scale+[self.x, self.y]), radius=float(r/self.scale))
 
 
-def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundness=.35):
-    """Filled circular changes, in registered pixels; excludes thin stroke residuals."""
+def _unsquash(mask):
+    """2x2 matrix that turns the board outline (an ellipse when seen obliquely) into a circle.
+
+    A ball is squashed like the board, so its shape is judged after this matrix.
+    """
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours or len(max(contours, key=len)) < 5:
+        return np.eye(2)
+    _, (w, h), angle = cv2.fitEllipse(max(contours, key=len))
+    if min(w, h) <= 0:
+        return np.eye(2)
+    t = np.deg2rad(angle)
+    rotation = np.array([[np.cos(t), -np.sin(t)], [np.sin(t), np.cos(t)]])
+    return rotation @ np.diag([min(w, h)/w, min(w, h)/h]) @ rotation.T
+
+
+def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundness=.35, unsquash=None):
+    """Filled circular changes, in registered pixels; excludes thin stroke residuals.
+
+    unsquash (RegisteredBoard.unsquash) makes an obliquely seen ball round before judging
+    whether a blob is elongated, so a single ball is not split into two.
+    """
     diameter = min(image.shape[:2])
+    if unsquash is not None:  # the short side of an obliquely seen board is shortened too
+        diameter = min(max(image.shape[:2]), diameter/np.linalg.svd(unsquash, compute_uv=False).min())
     min_r, max_r = max(3., .009*diameter), .05*diameter
     contours, _ = cv2.findContours(changed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     candidates = []
@@ -106,7 +129,11 @@ def foreground_circles(image, changed, board_mask, *, min_fill=.28, min_roundnes
         # portions while rejecting thin tails. Only separated strong peaks grant
         # permission to attach an overlapping observation as a distinct ball.
         bx, by, bw, bh = cv2.boundingRect(contour)
-        elongated = max(bw,bh)/max(1,min(bw,bh)) > 1.35
+        if unsquash is None:
+            elongated = max(bw,bh)/max(1,min(bw,bh)) > 1.35
+        else:
+            _, _, uw, uh = cv2.boundingRect(np.float32(contour[:, 0] @ unsquash.T))
+            elongated = max(uw,uh)/max(1,min(uw,uh)) > 1.35
         if elongated or radius > max_r:
             local = np.zeros((bh+4,bw+4),np.uint8)
             shifted = contour-np.array([[[bx-2,by-2]]])
@@ -147,7 +174,7 @@ def novel_candidates(frame, target, board, image, changed):
     This avoids replacing a stable, filled object's centre with a fluctuating
     circle fitted to a nearby printed stroke. Empty scenes require no Hough pass.
     """
-    accepted = foreground_circles(image, changed, board.mask)
+    accepted = foreground_circles(image, changed, board.mask, unsquash=board.unsquash)
     filled = list(accepted)
     unresolved = changed.copy()
     for c in filled:
@@ -172,6 +199,9 @@ def novel_candidates(frame, target, board, image, changed):
                                 edge_support=float(fraction+candidate.brightness)))
     return accepted
 
+
+# Smallest radius of a new ball relative to the median radius of the confirmed balls.
+MIN_BALL_SIZE = .5
 
 # Smallest radius, relative to the target's outer radius, of a ball found by comparing the
 # backgrounds before and after rebuilding when no scored ball tells the real size.
@@ -401,6 +431,10 @@ class NovelBallTracker:
             adaptive[self._reserved>0] = 0
         changed = cv2.bitwise_or(changed, adaptive)
         accepted = novel_candidates(frame, target, self.board, image, changed)
+        if self.attachments.confirmed:
+            # Balls are all the same size: much smaller changes next to them are not balls.
+            size = np.median([b.radius for b in self.attachments.confirmed])
+            accepted = [c for c in accepted if c.radius >= MIN_BALL_SIZE*size]
         if self.attachments.confirmed:
             # Previously accepted surfaces are now background. A newly changed
             # filled object may be a separate sphere even if it touches an old ID.
