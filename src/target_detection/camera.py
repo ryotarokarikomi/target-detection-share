@@ -7,6 +7,8 @@
 ウィンドウでは q か Esc で終わる．画面の上の帯で，的が全部ちゃんと写って見つかったか(緑)，
 見つからないか(赤．画面を暗くして縁を赤く囲み，見つからない時間を出す)を示す．
 カメラの内部パラメータ(calibration/camera.json)を測ったときと同じ解像度なら，的に対するカメラの位置と向きも出す．
+的が見つからなくても一部が写っていれば，的の場所を推定し(partial.estimate_partial)，橙の帯 PARTIAL と，
+推定した外縁の円・的へ向かう矢印・向きと距離を出す(ロボットを的の全体が写る所へ動かすため)．
 """
 
 import argparse
@@ -18,7 +20,8 @@ import cv2
 import numpy as np
 
 from .detector import MAX_SIDE
-from .draw import draw_pose, draw_target
+from .draw import draw_partial, draw_pose, draw_target
+from .partial import estimate_partial
 from .pose import CALIBRATION, estimate_pose, load_camera
 from .tracker import TargetTracker
 
@@ -80,6 +83,7 @@ class LatestFrameReader:
 # 画面の上の帯に出す状態．(文字, 色)．OpenCV の文字は日本語を描けないので英語にする
 STATUS = {
     "found": ("TARGET", (60, 170, 40)),  # このフレームで的が見つかった
+    "partial": ("PARTIAL", (0, 140, 255)),  # 的の一部しか写っていないが，場所を推定できた
     "none": ("NO TARGET", (40, 40, 220)),  # 的が見つからない
 }
 
@@ -89,7 +93,7 @@ def draw_status(image, state, fps, lost_seconds=0.0):
     h, w = image.shape[:2]
     scale = max(h, w) / 1280
     text, color = STATUS[state]
-    if state == "none":
+    if state in ("none", "partial"):
         image[:] = (image * 0.6).astype(np.uint8)
         cv2.rectangle(image, (0, 0), (w - 1, h - 1), color, max(4, int(12 * scale)))
         if lost_seconds > 0:
@@ -116,6 +120,7 @@ def main():
     parser.add_argument("--no-window", action="store_true", help="ウィンドウを出さない")
     parser.add_argument("--print", action="store_true", help="フレームごとに中心と外接矩形(とカメラの位置)を表示する")
     parser.add_argument("--no-pose", action="store_true", help="カメラの位置と向きを求めない")
+    parser.add_argument("--no-partial", action="store_true", help="的が見つからないときに，一部から場所を推定しない")
     args = parser.parse_args()
 
     capture = open_source(args.source, args.width, args.height)
@@ -161,9 +166,22 @@ def main():
                 else:
                     camera = camera[:2]
             pose = estimate_pose(target, *camera) if camera is not None and target is not None else None
+            partial = None
+            if target is None and not args.no_partial:
+                try:
+                    partial = estimate_partial(frame, try_whole=False)
+                except cv2.error as error:
+                    print(f"{frames}: 推定中のエラー: {error}", file=sys.stderr)
 
             if args.print:
-                if target is None:
+                if target is None and partial is not None:
+                    x, y = partial.center
+                    text = f"{frames}: 一部だけ({partial.method}) 中心 ({x:.1f}, {y:.1f}) 半径 {partial.radius:.1f} 外縁が見えている割合 {partial.seen:.0%}"
+                    if camera is not None:
+                        horizontal, vertical = partial.direction(camera[0])
+                        text += f" 向き 右 {horizontal:.1f}° 上 {vertical:.1f}° 距離 約 {partial.distance(camera[0]):.0f}cm"
+                    print(text)
+                elif target is None:
                     print(f"{frames}: 見つからない")
                 else:
                     cx, cy = target.center
@@ -179,11 +197,13 @@ def main():
             if pose is not None:
                 draw_pose(shown, pose, *camera)
             if target is None:
-                state = "none"
+                state = "none" if partial is None else "partial"
             else:
                 last_seen = clock()
                 state = "found"
             draw_status(shown, state, fps, clock() - last_seen)
+            if partial is not None:
+                draw_partial(shown, partial, None if camera is None else camera[0])
             if args.output:
                 if writer is None:
                     writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*"mp4v"), rate, shown.shape[1::-1])

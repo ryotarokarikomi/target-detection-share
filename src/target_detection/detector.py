@@ -68,6 +68,16 @@ BOARD_SHRINK = 3  # 的の大まかな位置は，この分の1に縮めた画�
 
 NUM_ANGLES = 720  # 外縁を測る角度の数(0.5° ごと)
 FOURIER_ORDER = 3  # 外縁や輪の境目の当てはめに使うフーリエ級数の次数
+# 的の一部が画像の外に出ているとき(locate_partial)の外縁の当てはめ．外縁を測れた角度の割合が PARTIAL_SEEN 以上なら 3 次のフーリエ級数．
+# それより少なければ，2 次・1 次(中心のずれた円)のフーリエ級数と，見えている外縁の点に当てた楕円を試し，
+# 見えている外縁のすぐ外に黒い縁が最も多く並ぶものを使う．
+# 見えない角度まで 3 次で延ばすと形が大きく崩れた．どれか1つに決めると，2 次は見えない角度で半径が負になり，
+# 1 次は斜めから見た楕円の弧に合わず，楕円は外れた点に引かれることがあった
+PARTIAL_SEEN = 0.95
+PARTIAL_MIN_SEEN = 0.1  # 外縁を測れた角度がこれより少なければ，推定しない
+# 見えている外縁のすぐ外に黒い縁がある角度の割合の下限．画像の端の近くは縁が切れやすいので，RIM_MIN より下げる．
+# その代わり，中心にピンクの円が見えていることを求める(白線を取り違えて，中心のない所を中心にしたものを除く)
+PARTIAL_RIM_MIN = 0.7
 GAP_PIXELS = 25  # 外縁を探すとき，的ではない画素がこれだけ続いたら的の外に出たとみなす
 LINE_BANDS = ((0.42, 0.64), (0.72, 0.95))  # 白線を探す半径の範囲(外縁を1とした比)
 LINE_MIN_SEPARATION = 20.0  # 白線どうしの最小の角度差(度)
@@ -223,7 +233,37 @@ def detect_target(image, max_side=MAX_SIDE, full_size=None):
     return None if target is None else target.transformed(1 / scale)
 
 
-def _detect(image, unit):
+def locate_partial(image, max_side=MAX_SIDE):
+    """的の一部しか写っていなくても，中心と外縁を求める(partial.estimate_partial が使う)．求まらなければ None．
+
+    中心は detect_target と同じく白線の交点(なければピンクの円の中心)で，外縁は見えている角度だけで当てはめる．
+    白線 8 本や輪の境目は求めない．中心にピンクの円が見えていることと，見えている外縁のすぐ外に黒い縁があることを確かめる．
+    返すのは (中心, 外縁の係数(Target.edge_coefs の最後と同じ形), 外縁を測れた角度の割合)．座標は元の画像に合わせる．
+    """
+    size = max(image.shape[:2])
+    scale = 1.0 if max_side is None or size <= max_side else max_side / size
+    small = image if scale == 1.0 else cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    found = _locate(small, size * scale / REFERENCE_SIZE, whole=False)
+    if found is None:
+        return None
+    seen, disc = found["seen"], found["disc"]
+    if seen.mean() < PARTIAL_MIN_SEEN:
+        return None
+    if disc is None or np.hypot(*np.subtract(disc[0], found["center"])) > LINE_DISC * found["web_radius"]:
+        return None
+    radii = _ANGLE_BASIS @ found["outer_coef"]
+    if not np.all(np.isfinite(radii)) or np.any(radii <= 0):
+        return None
+    if _rim_share(found["polar"]["dark"], found["polar"]["inside"], radii, seen) < PARTIAL_RIM_MIN:
+        return None
+    return tuple(v / scale for v in found["center"]), found["outer_coef"] / scale, float(seen.mean())
+
+
+def _locate(image, unit, whole=True):
+    """中心と外縁までを求める(_detect の前半)．途中の結果を辞書で返す．求まらなければ None．
+
+    whole なら，外縁(とすぐ外の黒い縁)が画像の端にかかるものは None にする．そうでなければ，見えている角度だけで外縁を当てはめる．
+    """
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     loose = color_masks(image, hsv=hsv)
     disc = _find_disc(loose, unit)
@@ -250,6 +290,8 @@ def _detect(image, unit):
             return None
         center = disc[0]
     center = tuple(float(v) for v in center)
+    if not whole and not (0 <= center[0] < image.shape[1] and 0 <= center[1] < image.shape[0]):
+        return None  # 中心が画像の外なら，極座標で外縁を測れない
 
     # 的の大きさの見当．大まかな楕円が求まらないときは，中心の円と網の大きさから見積もる．
     # 楕円が背景を含んで大きくなりすぎることがあるので，中心の円の 12 倍(網の大きさの 1.3 倍のほうが大きければそれ)と
@@ -264,12 +306,35 @@ def _detect(image, unit):
     dark_run = max(2, round(DARK_PIXELS * unit))
     start = int(min(max(2 * disc_radii[1], OUTER_SCAN_START * web_radius), max_radius - 1))
     outer = _scan_outer_radius(polar["colored"], polar["white"], polar["dark"], polar["inside"], start, gap, dark_run)
-    outer_coef = _fit_fourier(outer, (outer > 0) & (outer < max_radius - 1))
+    seen = (outer > 0) & (outer < max_radius - 1)  # 外縁を測れた角度
+    if whole or seen.mean() >= PARTIAL_SEEN:
+        outer_coef = _fit_fourier(outer, seen)
+    else:
+        candidates = [_fit_fourier(outer, seen, 2), _fit_fourier(outer, seen, 1)]
+        radii = _ellipse_radii(center, outer, seen)
+        if radii is not None:
+            candidates.append(_fit_fourier(radii, np.ones(NUM_ANGLES, bool)))
+        scored = []
+        for coef in candidates:
+            r = None if coef is None else _ANGLE_BASIS @ coef
+            if r is not None and np.all(np.isfinite(r)) and np.all(r > 0):
+                scored.append((_rim_share(polar["dark"], polar["inside"], r, seen), coef))
+        outer_coef = max(scored, key=lambda x: x[0])[1] if scored else None
     if outer_coef is None:
         return None
     # 的が全部写っていることを前提にする．外縁(とそのすぐ外の黒い縁)が画像の端にかかっていれば，写っていないとみなす
-    if not _inside_image(center, _ANGLE_BASIS @ outer_coef * (1 + RIM_DEPTH[1]), image.shape):
+    if whole and not _inside_image(center, _ANGLE_BASIS @ outer_coef * (1 + RIM_DEPTH[1]), image.shape):
         return None
+    return {"center": center, "outer_coef": outer_coef, "seen": seen, "polar": polar, "disc": disc, "disc_radii": disc_radii,
+            "loose": loose, "web_radius": web_radius}
+
+
+def _detect(image, unit):
+    found = _locate(image, unit)
+    if found is None:
+        return None
+    center, outer_coef, polar, disc, disc_radii = (found[k] for k in ("center", "outer_coef", "polar", "disc", "disc_radii"))
+    loose, web_radius = found["loose"], found["web_radius"]
 
     line_angles = _find_lines(polar["web"], polar["inside"], outer_coef)
     if line_angles is None:
@@ -297,6 +362,28 @@ def _detect(image, unit):
     return target
 
 
+def _ellipse_radii(center, outer, seen):
+    """見えている角度の外縁の点に楕円を当て，中心からすべての角度の楕円までの距離を返す．当てられなければ None．"""
+    angle = np.arange(NUM_ANGLES) * 2 * np.pi / NUM_ANGLES
+    direction = np.stack([np.cos(angle), np.sin(angle)], 1)
+    points = np.asarray(center) + outer[seen, None] * direction[seen]
+    if len(points) < 5:
+        return None
+    (ex, ey), (w, h), a = cv2.fitEllipse(points.astype(np.float32))
+    if not np.all(np.isfinite([ex, ey, w, h])) or min(w, h) <= 0 or max(w, h) > 4 * 2 * outer[seen].max():
+        return None
+    # 中心から向き direction に進んだ点 p = center + t d が楕円に乗る t(正のほう)
+    t = np.deg2rad(a)
+    rotation = np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])
+    scale = np.array([2 / w, 2 / h])
+    p0 = (rotation @ (np.asarray(center) - [ex, ey])) * scale
+    d = (direction @ rotation.T) * scale
+    qa, qb, qc = (d ** 2).sum(1), 2 * d @ p0, p0 @ p0 - 1
+    if qc >= 0:  # 中心が楕円の外
+        return None
+    return (-qb + np.sqrt(qb ** 2 - 4 * qa * qc)) / (2 * qa)
+
+
 def _inside_image(center, radii, shape):
     """中心から角度ごと(NUM_ANGLES 方向)に radii 離れた点が，すべて大きさ shape の画像に入るか．"""
     angle = np.arange(NUM_ANGLES) * 2 * np.pi / NUM_ANGLES
@@ -312,8 +399,8 @@ def _pair_error(line_angles):
     return float(_angle_diff(a[:, None] + 180, a[None]).min(1).max())
 
 
-def _rim_share(polar_dark, polar_inside, outer):
-    """外縁のすぐ外(RIM_DEPTH)に黒い縁の暗い画素がある角度の割合．
+def _rim_share(polar_dark, polar_inside, outer, use=None):
+    """外縁のすぐ外(RIM_DEPTH)に黒い縁の暗い画素がある角度の割合．use があれば，その角度だけを数える．
 
     その範囲が画像に入る角度だけを数える(外縁が画像の端にかかる的は先に除いているので，ふつうはすべての角度)．数えられる角度がなければ 1 を返す．
     """
@@ -323,6 +410,8 @@ def _rim_share(polar_dark, polar_inside, outer):
     lo, hi = outer[:, None] + RIM_DEPTH[0] * mean, outer[:, None] + RIM_DEPTH[1] * mean
     band = (index >= lo) & (index <= hi)
     counted = (hi[:, 0] < max_radius) & np.all(polar_inside | ~band, 1)
+    if use is not None:
+        counted &= use
     if not counted.any():
         return 1.0
     return float(np.mean((polar_dark & band).any(1)[counted]))
@@ -615,9 +704,20 @@ def _runs_from(mask, length):
     return (cumsum[:, length:-1] - cumsum[:, :-length - 1]) >= length
 
 
-def _fit_fourier(values, valid):
-    """角度ごとの値を，外れた値を除きながらフーリエ級数で当てはめる．"""
-    basis = _ANGLE_BASIS
+def _fit_fourier(values, valid, order=FOURIER_ORDER):
+    """角度ごとの値を，外れた値を除きながらフーリエ級数で当てはめる．
+
+    order が FOURIER_ORDER より小さければ，それより高い次数の係数を 0 にして当てはめる(係数の数は FOURIER_ORDER のときと同じ)．
+    """
+    columns = 1 + 2 * order
+    coef = _fit_fourier_columns(values, valid, columns)
+    if coef is None:
+        return None
+    return np.r_[coef, np.zeros(_ANGLE_BASIS.shape[1] - columns)]
+
+
+def _fit_fourier_columns(values, valid, columns):
+    basis = _ANGLE_BASIS[:, :columns]
     use = valid.copy()
     coef = None
     for _ in range(10):

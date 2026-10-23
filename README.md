@@ -17,6 +17,7 @@ src/target_detection/
 ├── tracker.py    # 動画で的を追い続ける(TargetTracker)
 ├── draw.py       # 検出結果の描画
 ├── pose.py       # 的に対するカメラの位置と向き
+├── partial.py    # 的の一部しか写っていないときに場所を推定する
 ├── camera.py     # カメラや動画からリアルタイムで検出するアプリ
 └── __main__.py   # 画像1枚から検出するコマンド
 calibration/camera.json  # カメラ(Anker PowerConf C200，1280×720)の内部パラメータ．pose.py で使う
@@ -41,6 +42,8 @@ PYTHONPATH=src python -m target_detection.camera --no-window --print   # 画面�
 ```
 - 画面の上の帯が緑の `TARGET` なら的が見つかった，赤の `NO TARGET` なら見つからない．q か Esc で終わる．
 - 映像が 1280×720 なら，左下に的に対するカメラの位置と向きも出す(`--no-pose` で切る)．
+- 的が見つからなくても一部が写っていれば，的の場所を推定し，橙の帯 `PARTIAL` と，推定した外縁の円・画像の中心から的へ向かう矢印・
+  向き(カメラの正面から左右・上下に何度)と距離を出す(`--no-partial` で切る)．ロボットを的の全体が写る所へ動かすため．
 - `--help` でほかの指定を見られる．
 
 ### 画像1枚から
@@ -106,6 +109,24 @@ pose.distance       # カメラから的の中心までの距離(cm)
 pose.viewing_angle  # 正面からのずれ(度)．pose.azimuth は左右，pose.elevation は上下(度)
 ```
 `calibration/camera.json` は上のカメラを 1280×720 で使うときの値．別のカメラや解像度では測り直しが要る．
+
+### 的の一部しか写っていないとき
+的が画像からはみ出しているときに，ロボットを動かす向きと距離をおおまかに求める．見える部分が増えるほど正確になる．
+```python
+from target_detection.partial import estimate_partial
+from target_detection.pose import load_camera
+
+camera_matrix, _, _ = load_camera()
+estimate = estimate_partial(frame)  # 見つからなければ None
+estimate.center                     # 的の中心 (x, y)(画像の外に出ることもある)
+estimate.method                     # whole(全部写っている)，center(中心が写っている)，arc(外縁の弧と白線から)
+estimate.seen                       # 外縁が見えている角度の割合．大きいほど確か
+estimate.direction(camera_matrix)   # 的の中心の向き (右, 上)(度)
+estimate.distance(camera_matrix)    # 的までのおおよその距離(cm)
+```
+- 中心が写っていれば，白線の交点を中心にし，見えている外縁を当てはめる．中心が画像の外なら，外縁の弧と白線に円を当てる．
+- 切り抜いた画像で測った結果:外縁が半分以上見えれば中心のずれは半径の 1% ほど．0.15〜0.5 なら中央値で 1〜12%．0.15 未満は外れやすい．
+  大きさ(距離)のずれは 5〜20% ほど．
 
 ## 速さ
 1280×720 のカメラで，検出だけなら約 20 fps(1枚約 40ms)．長い辺が 800px より大きい画像は縮小して処理する．
