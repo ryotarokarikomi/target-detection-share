@@ -115,3 +115,60 @@ def _put_center_text(image, text, center, scale, thickness):
     origin = (center[0] - w // 2, center[1] + h // 2)
     cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thickness + 2, cv2.LINE_AA)
     cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, TEXT_COLOR, thickness, cv2.LINE_AA)
+
+
+BOARD_VIEW_RINGS = ((70, 70, 70), (95, 95, 95), (120, 120, 120))  # 輪 3, 2, 1 の地の色(正面図は点数の区画だけを見せる)
+DISC_VIEW_COLOR = (150, 90, 200)
+HIT_COLOR = (189, 224, 101)
+LATEST_HIT_COLOR = (60, 200, 255)
+HIT_RADIUS = 0.06  # 外縁を 1 としたボールの半径(正面図で見やすい大きさ．実際の大きさではない)
+
+
+def draw_virtual_board(hits, size=240):
+    """仮想の的(virtual_board.Hit の一覧)の正面図を，size×size の画像で返す．区画 0 の始まりを真上に描く．
+
+    輪の境目は layout の値で描き，ボールを点で載せる．最後のボールは色を変え，何投目かを書く．
+    """
+    image = np.full((size, size, 3), 25, np.uint8)
+    middle = size / 2
+    radius = 0.44 * size
+    thickness = max(1, round(size / 200))
+
+    def at(r, angle):
+        t = np.deg2rad(angle)
+        return _int((middle + r * radius * np.sin(t), middle - r * radius * np.cos(t)))
+
+    c = _int((middle, middle))
+    cv2.circle(image, c, round(1.04 * radius), (10, 10, 10), -1, cv2.LINE_AA)
+    for edge, color in zip(layout.RING_EDGES[::-1], BOARD_VIEW_RINGS):
+        cv2.circle(image, c, round(edge * radius), color, -1, cv2.LINE_AA)
+        cv2.circle(image, c, round(edge * radius), (235, 235, 235), thickness, cv2.LINE_AA)
+    for k in range(layout.NUM_SECTORS):
+        a = k * 360 / layout.NUM_SECTORS
+        cv2.line(image, at(layout.DISC_EDGE, a), at(1, a), (235, 235, 235), thickness, cv2.LINE_AA)
+    cv2.circle(image, c, round(layout.DISC_EDGE * radius), DISC_VIEW_COLOR, -1, cv2.LINE_AA)
+
+    font_scale = size / 700
+    edges = (layout.DISC_EDGE,) + layout.RING_EDGES
+    for ring in range(1, len(layout.RING_EDGES) + 1):
+        for k in range(layout.NUM_SECTORS):
+            p = at((edges[ring - 1] + edges[ring]) / 2, (k + 0.5) * 360 / layout.NUM_SECTORS)
+            _put_view_text(image, str(layout.score_of(ring, k)), p, font_scale, (200, 200, 200), 1)
+
+    ball = max(3, round(HIT_RADIUS * radius))
+    for i, hit in enumerate(hits):
+        x, y = hit.point
+        p = _int((middle + x * radius, middle + y * radius))
+        latest = i == len(hits) - 1
+        cv2.circle(image, p, ball, (20, 20, 20), -1, cv2.LINE_AA)
+        cv2.circle(image, p, ball - 1, LATEST_HIT_COLOR if latest else HIT_COLOR, -1, cv2.LINE_AA)
+        if latest:
+            _put_view_text(image, str(hit.throw), (p[0], p[1] - 2 * ball), size / 500, LATEST_HIT_COLOR, 2)
+    return image
+
+
+def _put_view_text(image, text, center, scale, color, thickness):
+    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    origin = (center[0] - w // 2, center[1] + h // 2)
+    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
+    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)

@@ -11,6 +11,7 @@ import numpy as np
 from .background import NovelBallTracker
 from .scoring import EventWriter, ScoreKeeper
 from .tracker import TargetTracker
+from .virtual_board import VirtualBoard
 
 
 def run_ball_game(args, open_source, latest_reader):
@@ -27,6 +28,7 @@ def run_ball_game(args, open_source, latest_reader):
     capture = writer = event_writer = None
     times = []
     keeper = ScoreKeeper(args.initial_score)
+    board = VirtualBoard()  # where scored balls are, on a front view of the target
     tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640))
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
@@ -70,7 +72,7 @@ def run_ball_game(args, open_source, latest_reader):
                 # of attachment. Recording/metrics contain decoded frames only.
                 if is_file and not args.no_window and final_frame is not None:
                     tracker.status = 'finished'
-                    cv2.imshow(window, panel.draw(final_frame, tracker, keeper))
+                    cv2.imshow(window, panel.draw(final_frame, tracker, keeper, board))
                 while is_file and not args.no_window and final_frame is not None:
                     key = cv2.waitKey(30) & 0xff
                     if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
@@ -78,7 +80,8 @@ def run_ball_game(args, open_source, latest_reader):
                     if key in (ord('r'), ord('R')) or panel.consume_reset():
                         tracker.reset_scores(final_frame, target)
                         keeper.reset()
-                        cv2.imshow(window, panel.draw(final_frame, tracker, keeper))
+                        board.clear()
+                        cv2.imshow(window, panel.draw(final_frame, tracker, keeper, board))
                 break
             final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started
@@ -94,6 +97,7 @@ def run_ball_game(args, open_source, latest_reader):
             for ball in new_balls:
                 event = keeper.add(ball, target, timestamp)
                 if event is not None:
+                    board.add(event, target)
                     if event_writer:
                         event_writer.write(event)
                     print(f'{event.timestamp:.2f}s  {event.throw}投目: +{event.score}点  合計 {event.total}点', flush=True)
@@ -105,7 +109,7 @@ def run_ball_game(args, open_source, latest_reader):
             render_started = time.perf_counter()
             key = -1
             if panel is not None:
-                shown = panel.draw(frame, tracker, keeper)
+                shown = panel.draw(frame, tracker, keeper, board)
                 if args.output:
                     if writer is None:
                         writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*'mp4v'),
@@ -127,6 +131,7 @@ def run_ball_game(args, open_source, latest_reader):
             if key in (ord('r'), ord('R')) or panel is not None and panel.consume_reset():
                 tracker.reset_scores(frame, target)
                 keeper.reset()
+                board.clear()
             if not args.no_window and cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                 break
             if args.realtime and is_file:

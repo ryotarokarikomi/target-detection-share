@@ -6,9 +6,12 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from .draw import draw_virtual_board
+
 
 class Scoreboard:
     RESET_RECT = (1300, 668, 1620, 712)
+    BOARD_VIEW_SIZE = 240
 
     def __init__(self, font=None):
         choices = [font] if font else [
@@ -22,6 +25,8 @@ class Scoreboard:
         self.fonts = {size: ImageFont.truetype(self.font_path, size) for size in (16, 20, 24, 32, 64, 80)}
         self._key = None
         self._panel = None
+        self._board_key = None
+        self._board_view = None
         self._reset_requested = False
 
     def on_mouse(self, event, x, y, flags=None, userdata=None):
@@ -68,7 +73,7 @@ class Scoreboard:
         text(96, 676, '得点リセット [R]', 20)
         return cv2.cvtColor(np.asarray(image), cv2.COLOR_RGB2BGR)
 
-    def draw(self, frame, tracker, keeper):
+    def draw(self, frame, tracker, keeper, board=None):
         # A standard 1280x720 video area plus a separate, unobscured score panel.
         scale = min(1280 / frame.shape[1], 720 / frame.shape[0])
         width, height = round(frame.shape[1] * scale), round(frame.shape[0] * scale)
@@ -91,6 +96,18 @@ class Scoreboard:
                             0.65, (12, 21, 32), 4, cv2.LINE_AA)
                 cv2.putText(view, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX,
                             0.65, color, 2, cv2.LINE_AA)
+        if board is not None:
+            # Front view of the virtual target in the top-right corner of the video area.
+            board_key = tuple(h.ball_id for h in board.hits)
+            if board_key != self._board_key:
+                self._board_view = draw_virtual_board(board.hits, self.BOARD_VIEW_SIZE)
+                self._board_key = board_key
+            size = self.BOARD_VIEW_SIZE
+            x0, y0 = 1280 - size - 12, 12
+            view[y0:y0 + size, x0:x0 + size] = self._board_view
+            cv2.rectangle(view, (x0, y0), (x0 + size - 1, y0 + size - 1), (130, 168, 188), 1)
+            cv2.putText(view, 'FRONT VIEW', (x0 + 8, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.45, (200, 200, 200), 1, cv2.LINE_AA)
         key = (keeper.session, keeper.total, len(keeper.events), tracker.status, bool(tracker.pending))
         if key != self._key:
             self._panel = self._make_panel(keeper, tracker.status, bool(tracker.pending))
