@@ -10,6 +10,7 @@ import numpy as np
 
 from .attachment import AttachmentTracker, AttachedBall
 from .balls import BallCandidate, detect_balls
+from .virtual_board import from_board
 
 
 class RegisteredBoard:
@@ -172,6 +173,18 @@ def novel_candidates(frame, target, board, image, changed):
     return accepted
 
 
+# Smallest radius, relative to the target's outer radius, of a ball found by comparing the
+# backgrounds before and after rebuilding when no scored ball tells the real size.
+# The synthetic balls are 0.065; residuals of the two views were about 0.02.
+AWAY_MIN_SIZE = .035
+
+
+def _to_board_pixels(board, point):
+    """Image pixels to the registered pixels of board (inverse of RegisteredBoard.to_image)."""
+    inverse = cv2.invertAffineTransform(board.matrix)
+    return inverse[:, :2] @ ((np.asarray(point)-[board.x, board.y])*board.scale)+inverse[:, 2]
+
+
 class NovelBallTracker:
     """Frozen startup background plus continuous .6 s attachment confirmation.
 
@@ -204,6 +217,8 @@ class NovelBallTracker:
         self.rebuild_seconds = rebuild_seconds
         self._unaligned_since = None
         self._relocating = False
+        self._aligned_target = None  # the target of the last aligned frame
+        self._previous = None  # (board, target) before rebuilding, to find balls attached while away
 
     def _background_model(self):
         self._knn = cv2.createBackgroundSubtractorKNN(history=200, dist2Threshold=400, detectShadows=True)
@@ -230,6 +245,7 @@ class NovelBallTracker:
 
     def _rebuild(self, frame, target, timestamp):
         """Start recording the background again at the current pose (see __init__)."""
+        self._previous = (self.board, self._aligned_target) if self._aligned_target is not None else None
         self.board = RegisteredBoard(frame, target, max_side=self.analysis_max_side)
         self._startup_time = timestamp
         self._startup = []
@@ -248,14 +264,61 @@ class NovelBallTracker:
         """
         if self.virtual is None:
             return
-        inverse = cv2.invertAffineTransform(self.board.matrix)
         scale = self.board.scale/np.sqrt(abs(np.linalg.det(self.board.matrix[:, :2])))
         self._reserved = np.zeros(self.board.mask.shape, np.uint8)
-        for ball_id, (x, y), radius in self.virtual.balls_in_image(target):
-            point = inverse[:, :2] @ ((np.array([x, y])-[self.board.x, self.board.y])*self.board.scale)+inverse[:, 2]
+        for ball_id, point, radius in self.virtual.balls_in_image(target):
+            point = _to_board_pixels(self.board, point)
             ball = AttachedBall(ball_id, tuple(point), float(radius*scale), self.timestamp)
             self.attachments.confirmed.append(ball)
             cv2.circle(self._reserved, tuple(np.rint(point).astype(int)), round(ball.radius*1.5), 255, -1)
+
+    def _attached_while_away(self, target):
+        """Balls that appeared while the board could not be aligned, as new confirmed balls in image pixels.
+
+        The previous background is mapped onto the new one through the virtual target
+        coordinates (a homography between the two views of the flat board). New filled
+        circles that are not carried-over balls were attached while away. Both images
+        were stable over the startup median, so no further confirmation is needed.
+        """
+        previous, self._previous = self._previous, None
+        if previous is None:
+            return []
+        old_board, old_target = previous
+        angles = np.arange(0, 360, 22.5)
+        points = [(a, r) for a in angles for r in (.3, .55, .8, 1.)]
+        old_points = np.float32([_to_board_pixels(old_board, from_board(old_target, a, r)) for a, r in points])
+        new_points = np.float32([_to_board_pixels(self.board, from_board(target, a, r)) for a, r in points])
+        homography, _ = cv2.findHomography(old_points, new_points)
+        if homography is None:
+            return []
+        old = cv2.warpPerspective(old_board.reference, homography, self.board.size, flags=cv2.INTER_AREA)
+        seen = cv2.warpPerspective(old_board.mask, homography, self.board.size, flags=cv2.INTER_NEAREST)
+        changed = self.board.difference(old)  # old image against the new background
+        changed[cv2.erode(seen, np.ones((5, 5), np.uint8)) == 0] = 0
+        # Small residuals of the two views line up along printed strokes and the rim; keep only
+        # ball-sized circles: the size of scored balls when known, otherwise AWAY_MIN_SIZE.
+        outer = np.sqrt(cv2.countNonZero(self.board.mask)/np.pi)
+        sizes = [h.size for h in self.virtual.hits if h.size > 0] if self.virtual is not None else []
+        low, high = ((.6*np.median(sizes)*outer, 1.6*np.median(sizes)*outer) if sizes
+                     else (AWAY_MIN_SIZE*outer, np.inf))
+        new_balls = []
+        for candidate in foreground_circles(self.board.reference, changed, self.board.mask):
+            point = np.asarray(candidate.center)
+            if not low <= candidate.radius <= high:
+                continue
+            if any(np.linalg.norm(point-b.center) < candidate.radius+b.radius
+                   for b in self.attachments.confirmed+new_balls):
+                continue
+            ball = AttachedBall(self.attachments._next_id, tuple(point), candidate.radius, self.timestamp)
+            self.attachments._next_id += 1
+            new_balls.append(ball)
+        self.attachments.confirmed.extend(new_balls)
+        if new_balls:
+            if self._reserved is None:
+                self._reserved = np.zeros(self.board.mask.shape, np.uint8)
+            for ball in new_balls:
+                cv2.circle(self._reserved, tuple(np.rint(ball.center).astype(int)), round(ball.radius*1.5), 255, -1)
+        return [self.board.to_image(b) for b in new_balls]
 
     @property
     def confirmed(self):
@@ -304,6 +367,7 @@ class NovelBallTracker:
                 self._rebuild(frame, target, timestamp)
             return []
         self._unaligned_since = None
+        self._aligned_target = target
         self._last_image = image
         if self._reset_on_return:
             self.board.reference = image.copy()
@@ -327,6 +391,7 @@ class NovelBallTracker:
             if self._relocating:
                 self._carry_over(target)
                 self._relocating = False
+                return self._attached_while_away(target)
             return []
         corrected = self.board.correct_illumination(image)
         changed = self.board.difference(corrected, 18, corrected=True)
