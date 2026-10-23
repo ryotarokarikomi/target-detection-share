@@ -60,8 +60,42 @@ def draw_pose(image, pose, camera_matrix, distortion, axis_cm=15.0):
         f"distance {pose.distance:.0f} cm  angle {pose.viewing_angle:.0f} deg",
         f"azimuth {pose.azimuth:+.0f} deg  elevation {pose.elevation:+.0f} deg",
     ]
-    # OpenCV の文字は日本語を描けないので英語にする
-    scale = size / 1280
+    _put_lines(image, lines)
+    return image
+
+
+PARTIAL_COLOR = (0, 140, 255)
+
+
+def draw_partial(image, estimate, camera_matrix=None):
+    """的の一部しか写っていないときの推定(partial.PartialEstimate)を描く．
+
+    推定した外縁の円と，画像の中心から的の中心へ向かう矢印を描き，左下に向き・距離・外縁が見えている割合を書く．
+    向きと距離は camera_matrix(画像と同じ解像度で測ったもの)があるときだけ．
+    """
+    size = max(image.shape[:2])
+    h, w = image.shape[:2]
+    thickness = max(1, round(size / 500))
+    center = _int(estimate.center)
+    cv2.circle(image, center, int(estimate.radius), PARTIAL_COLOR, thickness + 1, cv2.LINE_AA)
+    # 矢印は画像の中に収まるよう，画像の中心から的の中心への向きに，短い辺の 0.35 倍の長さで描く
+    middle = np.array([w / 2, h / 2])
+    d = np.subtract(estimate.center, middle)
+    if np.hypot(*d) > 1:
+        end = middle + d / np.hypot(*d) * min(np.hypot(*d), 0.35 * min(h, w))
+        cv2.arrowedLine(image, _int(middle), _int(end), PARTIAL_COLOR, 2 * thickness + 1, cv2.LINE_AA, tipLength=0.2)
+    lines = [f"partial ({estimate.method})  seen {estimate.seen:.0%}"]
+    if camera_matrix is not None:
+        horizontal, vertical = estimate.direction(camera_matrix)
+        lines.append(f"direction {horizontal:+.0f} deg right, {vertical:+.0f} deg up")
+        lines.append(f"distance ~{estimate.distance(camera_matrix):.0f} cm")
+    _put_lines(image, lines)
+    return image
+
+
+def _put_lines(image, lines):
+    """画面の左下に，暗くした帯の上に白い文字を何行か書く(OpenCV の文字は日本語を描けないので英語)．"""
+    scale = max(image.shape[:2]) / 1280
     font, font_scale, text_thickness = cv2.FONT_HERSHEY_SIMPLEX, 0.7 * scale, max(1, round(2 * scale))
     step = int(30 * scale)
     top = image.shape[0] - step * len(lines) - int(10 * scale)
@@ -70,7 +104,6 @@ def draw_pose(image, pose, camera_matrix, distortion, axis_cm=15.0):
     for i, text in enumerate(lines):
         cv2.putText(image, text, (int(10 * scale), top + step * (i + 1) - int(8 * scale)), font, font_scale,
                     (255, 255, 255), text_thickness, cv2.LINE_AA)
-    return image
 
 
 def _int(point):
