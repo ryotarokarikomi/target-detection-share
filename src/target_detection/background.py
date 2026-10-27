@@ -376,6 +376,8 @@ class NovelBallTracker:
         board = self.board
         occluder = _occluder(board, board.difference(corrected, 18, corrected=True, whole=True), changed)
         previous, self._last_corrected = self._last_corrected, corrected
+        if previous is not None and previous.shape != corrected.shape:
+            previous = None  # from the board before rebuilding
         if occluder is None:
             self._occluded_since = None
             return changed
@@ -403,6 +405,8 @@ class NovelBallTracker:
         self.attachments.pending.clear()
         self.attachments.confirmed = []  # their coordinates belong to the old board
         self._reserved = None
+        self._occluded_since = None
+        self._last_corrected = None  # its size belongs to the old board
 
     def _carry_over(self, target):
         """Scored balls become confirmed balls of the new board, keeping their IDs.
