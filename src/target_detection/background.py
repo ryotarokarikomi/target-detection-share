@@ -206,6 +206,10 @@ def novel_candidates(frame, target, board, image, changed):
 # Smallest radius of a new ball relative to the median radius of the confirmed balls.
 MIN_BALL_SIZE = .5
 
+# How far from the center of a confirmed ball (relative to its radius) the changed area it
+# belongs to becomes background with it (NovelBallTracker._remember_attached).
+BALL_REST = 2.5
+
 # Smallest radius of a ball relative to the target's outer radius, used when no scored ball
 # tells the real size (at startup, after a reset, and when comparing the backgrounds before and
 # after rebuilding). The synthetic balls are 0.065; residuals of the two views were about 0.02,
@@ -255,6 +259,30 @@ def _occluder(board, whole, changed):
     _, labels = cv2.connectedComponents(changed)
     touched = np.unique(labels[(near > 0) & (changed > 0)])
     return occluder | np.uint8(np.isin(labels, touched[touched > 0])) | (near & (changed > 0))
+
+
+def _ballness(lab, center, radius):
+    """How much of the inside of a circle has colors not found in the ring around it, in Lab.
+
+    The printed strokes under a ball continue outside it, so the board explains its own colors;
+    a ball, even of the color of its sector, is shaded and does not. Comparing this before and
+    after a change tells a ball attached from a ball removed. The ring reaches 3 radii so that a
+    white digit under a ball is explained by the white lines; the 75th percentile picks up the
+    shaded part of a ball of the color of its sector.
+    """
+    x, y = np.asarray(center, float)
+    outer = 3*radius
+    x0, y0 = max(0, int(x-outer)), max(0, int(y-outer))
+    x1, y1 = min(lab.shape[1], int(x+outer)+1), min(lab.shape[0], int(y+outer)+1)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    distance = np.hypot(xx-x, yy-y)
+    window = lab[y0:y1, x0:x1].astype(np.float32)
+    inside, ring = window[distance <= .8*radius], window[(distance >= 1.3*radius) & (distance <= outer)]
+    if not len(inside) or not len(ring):
+        return 0.
+    inside, ring = inside[::max(1, len(inside)//150)], ring[::max(1, len(ring)//300)]
+    nearest = np.linalg.norm(inside[:, None]-ring[None], axis=2).min(axis=1)
+    return float(np.percentile(nearest, 75))
 
 
 def _moved(previous, image, mask):
@@ -307,7 +335,7 @@ class NovelBallTracker:
         self._relocating = False
         self._aligned_target = None  # the target of the last aligned frame
         self._previous = None  # (board, target) before rebuilding, to find balls attached while away
-        self._occluded_since = None  # when something in front of the board was first seen (_occluders)
+        self._occluded_since = None  # when something in front of the board was first seen (_without_occluders)
         self._last_corrected = None  # the previous analysed image, to see whether the occluder is still
 
     def _background_model(self):
@@ -315,19 +343,29 @@ class NovelBallTracker:
         for _ in range(12):
             self._knn.apply(self.board.reference, learningRate=.5)
 
-    def _remember_attached(self, image, balls):
+    def _remember_attached(self, image, balls, changed=None):
         """Confirmed balls become local background; their IDs remain reserved.
 
         This prevents two touching balls from forever being one foreground blob.
         The fixed difference still sees a second ball that covers part of the
         first, while the adaptive model cannot revive the already-scored ball.
+        The changed area the ball belongs to (within BALL_REST of its center) becomes
+        background too: a ball of the color of its sector is often found from a part of
+        it, and the rest of it must not become another ball later.
         """
         if self._reserved is None:
             self._reserved = np.zeros(self.board.mask.shape, np.uint8)
+        labels = cv2.connectedComponents(changed)[1] if changed is not None else None
         for ball in balls:
             patch = np.zeros_like(self._reserved)
-            cv2.circle(patch, tuple(np.rint(ball.center).astype(int)),
-                       round(ball.radius*1.5), 255, -1)
+            center = tuple(np.rint(ball.center).astype(int))
+            cv2.circle(patch, center, round(ball.radius*1.5), 255, -1)
+            if labels is not None:
+                near = np.zeros_like(patch)
+                cv2.circle(near, center, round(ball.radius*BALL_REST), 255, -1)
+                own = np.unique(labels[(patch > 0) & (changed > 0)])
+                rest = np.uint8(np.isin(labels, own[own > 0]))*near
+                patch |= cv2.dilate(rest, np.ones((5, 5), np.uint8))
             self.board.reference[patch>0] = image[patch>0]
             self._reserved |= patch
         if balls:
@@ -417,10 +455,13 @@ class NovelBallTracker:
         low, high = ((.6*np.median(sizes)*outer, 1.6*np.median(sizes)*outer) if sizes
                      else (TARGET_MIN_SIZE*outer, np.inf))
         new_balls = []
+        old_lab = cv2.GaussianBlur(cv2.cvtColor(old, cv2.COLOR_BGR2LAB), (3, 3), .7)
         for candidate in foreground_circles(self.board.reference, changed, self.board.mask):
             point = np.asarray(candidate.center)
             if not low <= candidate.radius <= high:
                 continue
+            if _ballness(self.board.lab, point, candidate.radius) <= _ballness(old_lab, point, candidate.radius):
+                continue  # removed while away, not attached
             if any(np.linalg.norm(point-b.center) < candidate.radius+b.radius
                    for b in self.attachments.confirmed+new_balls):
                 continue
@@ -521,6 +562,10 @@ class NovelBallTracker:
         else:
             size = TARGET_MIN_SIZE*np.sqrt(cv2.countNonZero(self.board.mask)/np.pi)
         accepted = [c for c in accepted if c.radius >= size]
+        # A ball that was in the background and was removed leaves a change too (see _ballness).
+        lab = cv2.GaussianBlur(cv2.cvtColor(corrected, cv2.COLOR_BGR2LAB), (3, 3), .7)
+        accepted = [c for c in accepted
+                    if _ballness(lab, c.center, c.radius) > _ballness(self.board.lab, c.center, c.radius)]
         if self.attachments.confirmed:
             # Previously accepted surfaces are now background. A newly changed
             # filled object may be a separate sphere even if it touches an old ID.
@@ -528,5 +573,5 @@ class NovelBallTracker:
         self.candidates = accepted
         self.status = 'tracking'
         new_balls = self.attachments.update(accepted, timestamp)
-        self._remember_attached(corrected, new_balls)
+        self._remember_attached(corrected, new_balls, changed)
         return [self.board.to_image(b) for b in new_balls]
