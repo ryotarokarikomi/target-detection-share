@@ -67,7 +67,7 @@ class Scoreboard:
                    'waiting': '的を探しています', 'finished': '動画終了：リセット / Qで終了'}.get(status,
                     '付着を確認中' if pending else '次のボールを待っています')
         if status == 'initializing':
-            message = '開始時の背景を記録中'
+            message = '背景を記録中（的の前を空けてください）'
         elif status == 'relocating':
             message = '的が動いたので背景を記録し直し中'
         text(28, 645, message, 16, '#f2c76d' if pending or status != 'tracking' else '#65e0bd')
@@ -105,7 +105,7 @@ class Scoreboard:
                 self._board_view = draw_virtual_board(board.hits, self.BOARD_VIEW_SIZE)
                 self._board_key = board_key
             size = self.BOARD_VIEW_SIZE
-            x0, y0 = 1280 - size - 12, 12
+            x0, y0 = 1280 - size - 12, 60  # below the TARGET / NO TARGET band
             view[y0:y0 + size, x0:x0 + size] = self._board_view
             cv2.rectangle(view, (x0, y0), (x0 + size - 1, y0 + size - 1), (130, 168, 188), 1)
             cv2.putText(view, 'FRONT VIEW', (x0 + 8, y0 + 18), cv2.FONT_HERSHEY_SIMPLEX,

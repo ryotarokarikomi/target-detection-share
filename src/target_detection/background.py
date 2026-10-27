@@ -72,7 +72,8 @@ class RegisteredBoard:
         offset = np.clip(rq[1]-gain*sq[1], -35, 35)
         return np.uint8(np.clip(image.astype(np.float32)*gain+offset, 0, 255))
 
-    def difference(self, image, threshold=22, *, corrected=False):
+    def difference(self, image, threshold=22, *, corrected=False, whole=False):
+        """Changed pixels on the board, or in the whole registered image (whole=True)."""
         if not corrected:
             image = self.correct_illumination(image)
         lab = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (3, 3), .7)
@@ -80,7 +81,9 @@ class RegisteredBoard:
         # Robust global illumination correction uses board pixels, not balls.
         sample = delta[::4, ::4][self.mask[::4, ::4] > 0]
         delta -= np.median(sample, axis=0)
-        changed = np.uint8(np.max(np.abs(delta), axis=2) > threshold)*self.mask
+        changed = np.uint8(np.max(np.abs(delta), axis=2) > threshold)
+        if not whole:
+            changed *= self.mask
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
         changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, kernel)
         return cv2.morphologyEx(changed, cv2.MORPH_CLOSE, kernel)
@@ -203,10 +206,66 @@ def novel_candidates(frame, target, board, image, changed):
 # Smallest radius of a new ball relative to the median radius of the confirmed balls.
 MIN_BALL_SIZE = .5
 
-# Smallest radius, relative to the target's outer radius, of a ball found by comparing the
-# backgrounds before and after rebuilding when no scored ball tells the real size.
-# The synthetic balls are 0.065; residuals of the two views were about 0.02.
-AWAY_MIN_SIZE = .035
+# Smallest radius of a ball relative to the target's outer radius, used when no scored ball
+# tells the real size (at startup, after a reset, and when comparing the backgrounds before and
+# after rebuilding). The synthetic balls are 0.065; residuals of the two views were about 0.02,
+# and the thin strip left where a head covering the rim moved away split into pieces of 0.02-0.033.
+TARGET_MIN_SIZE = .035
+
+# A head or a hand in front of the board comes from outside it; a ball stays on it. A change
+# outside the board larger than OCCLUDER_AREA (relative to the square of the outer radius; a ball
+# sticking out over the rim is below 0.006) marks the changes on the board within OCCLUDER_REACH
+# (relative to the outer radius) of it, and the changed areas they belong to, as not balls.
+# When they stay still for the confirmation time, they become background, so what is left
+# after the head moves away is not counted either.
+OCCLUDER_AREA = .01
+OCCLUDER_REACH = .15
+# Changes outside the board thinner than this (relative to the outer radius) are not counted as an occluder.
+OCCLUDER_THICKNESS = .03
+# Pixels at the edge of the registered image, which change when the alignment shifts a little.
+OCCLUDER_MARGIN = 4
+
+# While recording the background, a frame that differs from the previous one in more than this
+# fraction of the board means something is moving in front of it; the recording starts again
+# so the background does not keep a person or a hand that moves away later.
+STILL_CHANGE = .01
+
+
+def _occluder(board, whole, changed):
+    """Pixels of changed (on the board) that a head or a hand in front of it made, or None.
+
+    whole: changed pixels in the whole registered image (RegisteredBoard.difference(whole=True)).
+    See OCCLUDER_AREA.
+    """
+    outer = np.sqrt(cv2.countNonZero(board.mask)/np.pi)
+    outside = whole.copy()
+    outside[board.mask > 0] = 0
+    m = OCCLUDER_MARGIN
+    outside[:m], outside[-m:], outside[:, :m], outside[:, -m:] = 0, 0, 0, 0
+    # Thin residuals along the rim (the two views of a moved target do not line up exactly) are not a head.
+    thin = 2*round(OCCLUDER_THICKNESS*outer/2)+1
+    outside = cv2.morphologyEx(outside, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (thin, thin)))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(outside)
+    large = 1+np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] > OCCLUDER_AREA*outer**2)
+    if not len(large):
+        return None
+    occluder = np.uint8(np.isin(labels, large))
+    size = 2*round(OCCLUDER_REACH*outer)+1
+    near = cv2.dilate(occluder, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
+    _, labels = cv2.connectedComponents(changed)
+    touched = np.unique(labels[(near > 0) & (changed > 0)])
+    return occluder | np.uint8(np.isin(labels, touched[touched > 0])) | (near & (changed > 0))
+
+
+def _moved(previous, image, mask):
+    """Whether something moved in front of the board between two aligned images (see STILL_CHANGE).
+
+    Thin changes along printed strokes (a jitter of a pixel or so) are removed; a moving
+    head or hand leaves thick areas.
+    """
+    delta = np.uint8(np.max(cv2.absdiff(previous, image), axis=2) > 30)*(mask > 0)
+    delta = cv2.morphologyEx(delta, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+    return np.count_nonzero(delta) > STILL_CHANGE*np.count_nonzero(mask)
 
 
 def _to_board_pixels(board, point):
@@ -218,7 +277,7 @@ def _to_board_pixels(board, point):
 class NovelBallTracker:
     """Frozen startup background plus continuous .6 s attachment confirmation.
 
-    Resetting scores rebases the background on the last aligned frame so objects
+    Resetting scores records the background again as at startup, so objects
     visible at reset, including unconfirmed ones, cannot become a new throw.
     """
     def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640,
@@ -232,10 +291,9 @@ class NovelBallTracker:
         self.status = 'waiting'
         self.timestamp = 0.
         self._last_analysis = float('-inf')
-        self._last_image = None
         self._startup_time = None
         self._startup = []
-        self._reset_on_return = False
+        self._restart = False  # record the background again at the next aligned frame (reset_scores)
         self.candidates = []
         self._knn = None
         self._reserved = None
@@ -249,6 +307,8 @@ class NovelBallTracker:
         self._relocating = False
         self._aligned_target = None  # the target of the last aligned frame
         self._previous = None  # (board, target) before rebuilding, to find balls attached while away
+        self._occluded_since = None  # when something in front of the board was first seen (_occluders)
+        self._last_corrected = None  # the previous analysed image, to see whether the occluder is still
 
     def _background_model(self):
         self._knn = cv2.createBackgroundSubtractorKNN(history=200, dist2Threshold=400, detectShadows=True)
@@ -273,6 +333,26 @@ class NovelBallTracker:
         if balls:
             self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self.board.reference, cv2.COLOR_BGR2LAB), (3, 3), .7)
 
+    def _without_occluders(self, corrected, changed, timestamp):
+        """changed without what a head or a hand in front of the board made (see OCCLUDER_AREA)."""
+        board = self.board
+        occluder = _occluder(board, board.difference(corrected, 18, corrected=True, whole=True), changed)
+        previous, self._last_corrected = self._last_corrected, corrected
+        if occluder is None:
+            self._occluded_since = None
+            return changed
+        changed = changed.copy()
+        changed[occluder > 0] = 0
+        if self._occluded_since is None or previous is None or _moved(previous, corrected, occluder):
+            self._occluded_since = timestamp
+        elif timestamp-self._occluded_since >= self.attachments.confirm_seconds:
+            area = cv2.dilate(occluder, np.ones((5, 5), np.uint8)) > 0
+            board.reference[area] = corrected[area]
+            board.lab = cv2.GaussianBlur(cv2.cvtColor(board.reference, cv2.COLOR_BGR2LAB), (3, 3), .7)
+            self._background_model()
+            self._occluded_since = None
+        return changed
+
     def _rebuild(self, frame, target, timestamp):
         """Start recording the background again at the current pose (see __init__)."""
         self._previous = (self.board, self._aligned_target) if self._aligned_target is not None else None
@@ -281,7 +361,7 @@ class NovelBallTracker:
         self._startup = []
         self._relocating = True
         self._unaligned_since = None
-        self._reset_on_return = False  # the new background already includes everything visible
+        self._restart = False  # the new background already includes everything visible
         self.attachments.pending.clear()
         self.attachments.confirmed = []  # their coordinates belong to the old board
         self._reserved = None
@@ -324,12 +404,18 @@ class NovelBallTracker:
         seen = cv2.warpPerspective(old_board.mask, homography, self.board.size, flags=cv2.INTER_NEAREST)
         changed = self.board.difference(old)  # old image against the new background
         changed[cv2.erode(seen, np.ones((5, 5), np.uint8)) == 0] = 0
+        # A head or a hand in front of the board in one of the two backgrounds is not a ball.
+        whole = self.board.difference(old, whole=True)
+        whole[cv2.erode(np.uint8(old.any(axis=2)), np.ones((5, 5), np.uint8)) == 0] = 0
+        occluder = _occluder(self.board, whole, changed)
+        if occluder is not None:
+            changed[occluder > 0] = 0
         # Small residuals of the two views line up along printed strokes and the rim; keep only
         # ball-sized circles: the size of scored balls when known, otherwise AWAY_MIN_SIZE.
         outer = np.sqrt(cv2.countNonZero(self.board.mask)/np.pi)
         sizes = [h.size for h in self.virtual.hits if h.size > 0] if self.virtual is not None else []
         low, high = ((.6*np.median(sizes)*outer, 1.6*np.median(sizes)*outer) if sizes
-                     else (AWAY_MIN_SIZE*outer, np.inf))
+                     else (TARGET_MIN_SIZE*outer, np.inf))
         new_balls = []
         for candidate in foreground_circles(self.board.reference, changed, self.board.mask):
             point = np.asarray(candidate.center)
@@ -359,20 +445,18 @@ class NovelBallTracker:
                 for t in self.attachments.pending] if self.board else []
 
     def reset_scores(self, frame=None, target=None):
+        """Forget the counted balls and record the background again from the next aligned frames.
+
+        One frame at the moment of the reset is not used as the background: a head or a hand
+        that moved a little right after it left changes that became new balls 0.6 s later.
+        Ball IDs keep increasing, because ScoreKeeper does not count an ID it has seen.
+        """
         self.attachments.pending.clear()
-        if frame is not None:
-            if target is None or self.board is None:
-                self._reset_on_return = True
-            else:
-                aligned = self.board.align(frame)
-                if aligned is not None:
-                    self._last_image = aligned
-                else:
-                    self._reset_on_return = True
-        if self._last_image is not None:
-            self.board.reference = self._last_image.copy()
-            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(self._last_image, cv2.COLOR_BGR2LAB), (3, 3), .7)
-            self._background_model()
+        self.attachments.confirmed = []
+        self._reserved = None
+        self._previous = None
+        self._relocating = False
+        self._restart = True
 
     def update(self, frame, target, timestamp):
         self.timestamp = timestamp
@@ -397,15 +481,14 @@ class NovelBallTracker:
             return []
         self._unaligned_since = None
         self._aligned_target = target
-        self._last_image = image
-        if self._reset_on_return:
-            self.board.reference = image.copy()
-            self.board.lab = cv2.GaussianBlur(cv2.cvtColor(image, cv2.COLOR_BGR2LAB), (3, 3), .7)
-            self._reset_on_return = False
-            self._background_model()
-            self.status = 'tracking'
-            return []
+        if self._restart:
+            self._restart = False
+            self._startup_time = timestamp
+            self._startup = []
         if self._startup_time is not None:
+            if self._startup and _moved(self._startup[-1], image, self.board.mask):
+                self._startup_time = timestamp
+                self._startup = []
             self._startup.append(image)
             self._startup = self._startup[-8:]
             self.status = 'relocating' if self._relocating else 'initializing'
@@ -430,11 +513,14 @@ class NovelBallTracker:
         if self._reserved is not None:
             adaptive[self._reserved>0] = 0
         changed = cv2.bitwise_or(changed, adaptive)
+        changed = self._without_occluders(corrected, changed, timestamp)
         accepted = novel_candidates(frame, target, self.board, image, changed)
         if self.attachments.confirmed:
             # Balls are all the same size: much smaller changes next to them are not balls.
-            size = np.median([b.radius for b in self.attachments.confirmed])
-            accepted = [c for c in accepted if c.radius >= MIN_BALL_SIZE*size]
+            size = MIN_BALL_SIZE*np.median([b.radius for b in self.attachments.confirmed])
+        else:
+            size = TARGET_MIN_SIZE*np.sqrt(cv2.countNonZero(self.board.mask)/np.pi)
+        accepted = [c for c in accepted if c.radius >= size]
         if self.attachments.confirmed:
             # Previously accepted surfaces are now background. A newly changed
             # filled object may be a separate sphere even if it touches an old ID.

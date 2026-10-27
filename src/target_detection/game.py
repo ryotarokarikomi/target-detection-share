@@ -9,6 +9,8 @@ import cv2
 import numpy as np
 
 from .background import NovelBallTracker
+from .camera import draw_status
+from .draw import draw_target
 from .scoring import EventWriter, ScoreKeeper
 from .tracker import TargetTracker
 from .virtual_board import VirtualBoard
@@ -33,6 +35,8 @@ def run_ball_game(args, open_source, latest_reader):
                                virtual=board)
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
+    fps = 0.
+    last_seen = 0.  # when the target was last found, to show how long it has been missing
     started = time.perf_counter()
     try:
         # The original V4L2-only camera opener remains untouched. This added
@@ -103,14 +107,20 @@ def run_ball_game(args, open_source, latest_reader):
                         event_writer.write(event)
                     print(f'{event.timestamp:.2f}s  {event.throw}投目: +{event.score}点  合計 {event.total}点', flush=True)
             process_ms = (time.perf_counter() - t0) * 1000
+            fps = .9 * fps + 100 / max(process_ms, 1e-3) if frames else 1000 / max(process_ms, 1e-3)
             frames += 1
             found += target is not None
+            if target is not None:
+                last_seen = timestamp
             if args.print:
                 print(f'{frames}: {tracker.status} 確定 {len(keeper.events)}球 合計 {keeper.total}点')
             render_started = time.perf_counter()
             key = -1
             if panel is not None:
-                shown = panel.draw(frame, tracker, keeper, board)
+                # Same as the plain camera mode: the target lines and the TARGET / NO TARGET band.
+                view = draw_target(frame, target) if target is not None else frame.copy()
+                draw_status(view, 'found' if target is not None else 'none', fps, timestamp - last_seen)
+                shown = panel.draw(view, tracker, keeper, board)
                 if args.output:
                     if writer is None:
                         writer = cv2.VideoWriter(args.output, cv2.VideoWriter_fourcc(*'mp4v'),
