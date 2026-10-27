@@ -28,6 +28,7 @@ class _Track:
     first_seen: float
     last_seen: float
     samples: list = field(default_factory=list)
+    analyses: int = 1  # how many times the candidates were looked at since first_seen
 
 
 class AttachmentTracker:
@@ -55,6 +56,8 @@ class AttachmentTracker:
             raise ValueError('Timestamps must be monotonic; reset after seeking')
         self._time = timestamp
         self.pending = [t for t in self.pending if timestamp - t.last_seen <= self.max_gap]
+        for track in self.pending:
+            track.analyses += 1
         used = set()
         newly_attached = []
         # Deterministic order, but no coordinates/scores specific to a video.
@@ -71,7 +74,7 @@ class AttachmentTracker:
                 distance, index, track = min(matches, key=lambda m: m[0])
                 if distance > 0.45 * track.radius or abs(radius / track.radius - 1) > 0.3:
                     track.anchor, track.radius = point.copy(), radius
-                    track.first_seen, track.samples = timestamp, []
+                    track.first_seen, track.samples, track.analyses = timestamp, [], 1
             else:
                 track = _Track(point.copy(), radius, timestamp, timestamp)
                 self.pending.append(track)
@@ -82,9 +85,9 @@ class AttachmentTracker:
             duration = timestamp - track.first_seen
             if duration + 1e-8 < self.confirm_seconds or len(track.samples) < 8:
                 continue
-            times = np.array([s[0] for s in track.samples])
-            # Sparse sightings separated by gaps do not prove continuous presence.
-            coverage = np.minimum(np.diff(times), 0.08).sum() / max(duration, 1e-9)
+            # Sparse sightings separated by gaps do not prove continuous presence. Counted per
+            # analysis, not per second: a slow computer looks less often but sees it every time.
+            coverage = len(track.samples) / track.analyses
             if coverage + 1e-3 < 0.8:
                 continue
             center = tuple(np.median([s[1] for s in track.samples], axis=0))
