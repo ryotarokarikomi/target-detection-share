@@ -309,9 +309,19 @@ class NovelBallTracker:
     visible at reset, including unconfirmed ones, cannot become a new throw.
     """
     def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640,
-                 virtual=None, rebuild_seconds=.5):
+                 virtual=None, rebuild_seconds=.5, gated=False, detect_seconds=5.):
         if analysis_max_side < 256:
             raise ValueError('Ball analysis size must be at least 256 pixels')
+        # gated: look for new balls only while detecting (arm), as the robot does: find the target,
+        # arm, shoot, detect the ball, aim again. Between shots the camera moves; comparing the
+        # backgrounds before and after a move made false balls, so nothing is counted then, and the
+        # scored balls are drawn from the virtual board on the target where it is now.
+        self.gated = gated
+        self.detect_seconds = detect_seconds  # how long to wait for the ball after the background is recorded
+        self._armed = False
+        self._arm_requested = False
+        self._armed_until = None
+        self._target = None  # the target of the last frame, to draw the scored balls on it
         self.attachments = AttachmentTracker(confirm_seconds)
         self.analysis_interval = analysis_interval
         self.analysis_max_side = analysis_max_side
@@ -396,6 +406,8 @@ class NovelBallTracker:
     def _rebuild(self, frame, target, timestamp):
         """Start recording the background again at the current pose (see __init__)."""
         self._previous = (self.board, self._aligned_target) if self._aligned_target is not None else None
+        if self.gated:  # nothing is counted from comparing the backgrounds before and after a move
+            self._previous, self._armed_until = None, None
         self.board = RegisteredBoard(frame, target, max_side=self.analysis_max_side)
         self._startup_time = timestamp
         self._startup = []
@@ -407,6 +419,25 @@ class NovelBallTracker:
         self._reserved = None
         self._occluded_since = None
         self._last_corrected = None  # its size belongs to the old board
+
+    def recover(self, frame, target, timestamp):
+        """After an error in update, record the background again at the current pose.
+
+        The camera is expected to move, so an error must not stop the game: the scored balls
+        are carried over from the virtual board as when the target moved. Without a target,
+        the background is recorded when it is found again.
+        """
+        self.attachments.pending.clear()
+        if target is None or self.board is None:
+            self._restart = True
+            return
+        self._aligned_target = None  # the old background may be what failed
+        try:
+            self._rebuild(frame, target, timestamp)
+        except Exception:  # start over as at startup; the scored balls stay on the virtual board
+            self.board = None
+            self._startup, self._startup_time, self._relocating = [], None, False
+            self.attachments.confirmed = []
 
     def _carry_over(self, target):
         """Scored balls become confirmed balls of the new board, keeping their IDs.
@@ -480,8 +511,22 @@ class NovelBallTracker:
                 cv2.circle(self._reserved, tuple(np.rint(ball.center).astype(int)), round(ball.radius*1.5), 255, -1)
         return [self.board.to_image(b) for b in new_balls]
 
+    def arm(self):
+        """Start detecting (gated): record the background at the next frame with the target, then
+        count the first new ball, or give up after detect_seconds. Call it before shooting, and
+        shoot when status becomes 'tracking' (the background must not include the ball)."""
+        self._arm_requested = True
+
+    @property
+    def armed(self):
+        return self._armed or self._arm_requested
+
     @property
     def confirmed(self):
+        if self.gated and self.virtual is not None:
+            # From the virtual board, so they follow the target while the camera moves between shots.
+            return [AttachedBall(ball_id, point, radius, 0.)
+                    for ball_id, point, radius in self.virtual.balls_in_image(self._target)] if self._target else []
         return [self.board.to_image(b) for b in self.attachments.confirmed] if self.board else []
 
     @property
@@ -505,6 +550,7 @@ class NovelBallTracker:
 
     def update(self, frame, target, timestamp):
         self.timestamp = timestamp
+        self._target = target
         if target is None:
             self.status = 'no_target'
             self.attachments.missing(timestamp)
@@ -512,6 +558,14 @@ class NovelBallTracker:
         if timestamp-self._last_analysis < self.analysis_interval:
             return []
         self._last_analysis = timestamp
+        if self.gated and not self._armed:
+            if not self._arm_requested:
+                self.status = 'idle'
+                self.attachments.pending.clear()
+                return []
+            self._arm_requested, self._armed = False, True
+            self._aligned_target = None
+            self._rebuild(frame, target, timestamp)  # records the background, carrying the scored balls over
         if self.board is None:
             self.board = RegisteredBoard(frame, target, max_side=self.analysis_max_side)
             self._startup_time = timestamp
@@ -536,7 +590,7 @@ class NovelBallTracker:
                 self._startup = []
             self._startup.append(image)
             self._startup = self._startup[-8:]
-            self.status = 'relocating' if self._relocating else 'initializing'
+            self.status = 'relocating' if self._relocating and not self.gated else 'initializing'
             if timestamp-self._startup_time < .6 or len(self._startup) < 5:
                 return []
             median = np.median(self._startup, axis=0).astype(np.uint8)
@@ -550,6 +604,14 @@ class NovelBallTracker:
                 self._relocating = False
                 return self._attached_while_away(target)
             return []
+        if self.gated:
+            if self._armed_until is None:
+                self._armed_until = timestamp+self.detect_seconds
+            elif timestamp > self._armed_until:  # no ball came
+                self._armed = False
+                self.status = 'idle'
+                self.attachments.pending.clear()
+                return []
         corrected = self.board.correct_illumination(image)
         changed = self.board.difference(corrected, 18, corrected=True)
         adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
@@ -578,4 +640,6 @@ class NovelBallTracker:
         self.status = 'tracking'
         new_balls = self.attachments.update(accepted, timestamp)
         self._remember_attached(corrected, new_balls, changed)
+        if self.gated and new_balls:
+            self._armed = False  # one shot, one ball
         return [self.board.to_image(b) for b in new_balls]

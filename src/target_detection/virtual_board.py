@@ -1,6 +1,7 @@
 """仮想の的．付いたボールを，正面から見た理想の的の上にためていく．
 
-位置は，外縁を 1 とした半径と，区画 0 の始まりの白線から時計回りの角度(度)で持つ．正面図では区画 0 の始まりを真上に描く．
+位置は，外縁を 1 とした半径と，真上の白線(区画 0 が始まる白線のうち画像の上を向いたもの．top_line)から時計回りの角度(度)で持つ．
+正面図ではこの白線を真上に描く．
 画像の座標ではなく的に対する位置なので，カメラが斜めでも，動いても，的を一時的に見失っても変わらない．
 角度は白線と白線の間を 45° ずつに，半径は中心の円・輪の境目・外縁を layout の値に合わせて伸び縮みさせる
 (斜めから見て楕円に写った的でも，正面の円の上の点になる)．
@@ -21,7 +22,7 @@ class Hit:
     ball_id: int
     throw: int  # 何投目か(scoring.ScoreEvent.throw)
     timestamp: float
-    angle: float  # 区画 0 の始まりの白線から時計回りの角度(度)
+    angle: float  # 真上の白線(top_line)から時計回りの角度(度)
     radius: float  # 外縁を 1 とした中心からの距離
     ring: int  # 0 が中心の円(100点)
     sector: int | None  # 中心の円では None
@@ -33,6 +34,18 @@ class Hit:
         """外縁を半径 1 とした正面図の座標 (x 右, y 下)．区画 0 の始まりが真上．"""
         t = np.deg2rad(self.angle)
         return self.radius * np.sin(t), -self.radius * np.cos(t)
+
+
+def top_line(target):
+    """区画 0 が始まる白線の番号のうち，画像の上で上を向いているもの(y が小さい向き)．
+
+    点数は 4 区画ごとに同じ並びなので，target.sector_offset は 180° 離れた2本のどちらにもなりうる．
+    カメラが動いて的の傾きが変わると入れ替わり，ためたボールを 180° 反対に戻してしまうので，
+    pose.correspondences と同じく，上を向いているほうを真上とする(カメラは大きく横に傾けない)．
+    """
+    n = layout.NUM_SECTORS
+    candidates = [target.sector_offset, (target.sector_offset + n // 2) % n]
+    return min(candidates, key=lambda k: np.sin(np.deg2rad(target.line_angles[k])))
 
 
 def to_board(target, x, y):
@@ -48,7 +61,7 @@ def to_board(target, x, y):
     lines = target.line_angles
     i = (np.searchsorted(lines, a, side="right") - 1) % n
     span = (lines[(i + 1) % n] - lines[i]) % 360
-    sector = (i - target.sector_offset) % n
+    sector = (i - top_line(target)) % n
     angle = (sector + (a - lines[i]) % 360 / span) * 360 / n
 
     # 中心の円の中は楕円の大きさに対する割合で，外は境目の間を直線で結んで伸び縮みさせる(np.interp と同じく，外縁の外は 1)
@@ -74,7 +87,7 @@ def from_board(target, angle, radius):
     n = layout.NUM_SECTORS
     sector, f = np.divmod(angle / (360 / n), 1)
     lines = target.line_angles
-    i = (sector.astype(int) + target.sector_offset) % n
+    i = (sector.astype(int) + top_line(target)) % n
     a = (lines[i] + f * ((lines[(i + 1) % n] - lines[i]) % 360)) % 360
     t = np.deg2rad(a)
     center, direction = np.asarray(target.center, float), np.stack([np.cos(t), np.sin(t)], 1)

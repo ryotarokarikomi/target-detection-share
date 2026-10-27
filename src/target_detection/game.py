@@ -31,8 +31,11 @@ def run_ball_game(args, open_source, latest_reader):
     times = []
     keeper = ScoreKeeper(args.initial_score)
     board = VirtualBoard()  # where scored balls are, on a front view of the target
+    # New balls are looked for only while detecting (D key, the button, or tracker.arm() from the robot),
+    # unless --continuous.
     tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640),
-                               virtual=board)
+                               virtual=board, gated=not getattr(args, 'continuous', False),
+                               detect_seconds=getattr(args, 'detect_seconds', 5.))
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
     fps = 0.
@@ -98,7 +101,12 @@ def run_ball_game(args, open_source, latest_reader):
             except cv2.error as error:
                 print(f'{frames + 1}: 的検出エラー: {error}', file=sys.stderr)
                 target = target_tracker.last = None
-            new_balls = tracker.update(frame, target, timestamp)
+            try:
+                new_balls = tracker.update(frame, target, timestamp)
+            except Exception as error:  # the camera moves; one error must not stop the game
+                print(f'{frames + 1}: ボール検出エラー: {type(error).__name__}: {error}', file=sys.stderr)
+                tracker.recover(frame, target, timestamp)
+                new_balls = []
             for ball in new_balls:
                 event = keeper.add(ball, target, timestamp)
                 if event is not None:
@@ -139,6 +147,8 @@ def run_ball_game(args, open_source, latest_reader):
                           'total': keeper.total})
             if key in (ord('q'), 27):
                 break
+            if key in (ord('d'), ord('D')) or panel is not None and panel.consume_detect():
+                tracker.arm()
             if key in (ord('r'), ord('R')) or panel is not None and panel.consume_reset():
                 tracker.reset_scores(frame, target)
                 keeper.reset()
