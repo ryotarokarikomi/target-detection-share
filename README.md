@@ -42,6 +42,7 @@ PYTHONPATH=src python -m target_detection.camera --source video.mp4 --output out
 PYTHONPATH=src python -m target_detection.camera --no-window --print   # 画面を出さず，結果を表示する
 ```
 - 画面の上の帯が緑の `TARGET` なら的が見つかった，赤の `NO TARGET` なら見つからない．q か Esc で終わる．
+- 映像上は外縁・輪・白線だけを重ね，区画の得点文字は重ねない．ボール検出の得点パネルと仮想の的には点数を表示する．
 - 映像が 1280×720 なら，左下に的に対するカメラの位置と向きも出す(`--no-pose` で切る)．
 - 的が見つからなくても一部が写っていれば，的の場所を推定し，橙の帯 `PARTIAL` と，推定した外縁の円・画像の中心から的へ向かう矢印・
   向き(カメラの正面から左右・上下に何度)と距離を出す(`--no-partial` で切る)．ロボットを的の全体が写る所へ動かすため．

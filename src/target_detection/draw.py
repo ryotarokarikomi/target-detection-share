@@ -7,16 +7,14 @@ from . import layout
 
 OUTLINE_COLOR = (255, 0, 255)
 LINE_COLOR = (0, 0, 0)
-TEXT_COLOR = (0, 0, 0)
 
 
 def draw_target(image, target):
-    """検出した的の外縁・輪・白線と，各区画の点数を描いた画像を返す．"""
+    """検出した的の外縁・輪・白線を描いた画像を返す．"""
     out = image.copy()
-    # 1280×720 で，線は 1px(外縁は 2px)，数字は太さ 2px になる大きさ
+    # 1280×720 で，線は 1px(外縁は 2px)になる大きさ
     size = max(image.shape[:2])
     thickness = max(1, round(size / 1000))
-    text_thickness = max(1, round(size / 700))
     num_rings = len(target.edge_coefs)
 
     angle = np.linspace(0, 360, 360, endpoint=False)
@@ -33,19 +31,6 @@ def draw_target(image, target):
         end = target.point_at(a, target.outer_radius(a)[0])
         cv2.line(out, _int(start), _int(end), LINE_COLOR, thickness, cv2.LINE_AA)
 
-    # 各区画の中央に点数を書く
-    font_scale = size / 1800
-    lines = np.r_[target.line_angles, target.line_angles[0] + 360]
-    for ring in range(1, num_rings + 1):
-        for i in range(layout.NUM_SECTORS):
-            a = (lines[i] + lines[i + 1]) / 2 % 360
-            inner = disc_radius if ring == 1 else target.edge_radius(ring - 1, a)[0]
-            outer = target.edge_radius(ring, a)[0]
-            x, y = _int(target.point_at(a, (inner + outer) / 2))
-            _, _, score = target.region_at(x, y)
-            _put_center_text(out, str(score), (x, y), font_scale, text_thickness)
-    center = _int(target.center)
-    _put_center_text(out, str(layout.CENTER_SCORE), center, font_scale, text_thickness)
     return out
 
 
@@ -108,13 +93,6 @@ def _put_lines(image, lines):
 
 def _int(point):
     return round(float(point[0])), round(float(point[1]))
-
-
-def _put_center_text(image, text, center, scale, thickness):
-    (w, h), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
-    origin = (center[0] - w // 2, center[1] + h // 2)
-    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), thickness + 2, cv2.LINE_AA)
-    cv2.putText(image, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, TEXT_COLOR, thickness, cv2.LINE_AA)
 
 
 BOARD_VIEW_RINGS = ((70, 70, 70), (95, 95, 95), (120, 120, 120))  # 輪 3, 2, 1 の地の色(正面図は点数の区画だけを見せる)
