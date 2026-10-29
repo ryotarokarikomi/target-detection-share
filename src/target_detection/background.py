@@ -300,6 +300,32 @@ def _moved(previous, image, mask):
     return np.count_nonzero(delta) > STILL_CHANGE*np.count_nonzero(mask)
 
 
+def _continue_pending(lab, previous, changed, pending, candidates):
+    """一度見つけた球は，背景との差と画像の安定を確かめて確認を続ける．"""
+    if not pending or previous is None or previous.shape != lab.shape:
+        return candidates
+    previous_lab = cv2.GaussianBlur(cv2.cvtColor(previous, cv2.COLOR_BGR2LAB), (3, 3), .7)
+    result = list(candidates)
+    for track in pending:
+        if any(np.linalg.norm(np.asarray(c.center) - track.anchor) < .8 * max(c.radius, track.radius)
+               for c in result):
+            continue
+        px, py = np.rint(track.anchor).astype(int)
+        rr = max(2, round(.65 * track.radius))
+        if px-rr < 0 or py-rr < 0 or px+rr >= lab.shape[1] or py+rr >= lab.shape[0]:
+            continue
+        yy, xx = np.ogrid[-rr:rr+1, -rr:rr+1]
+        circle = xx*xx + yy*yy <= rr*rr
+        region = np.s_[py-rr:py+rr+1, px-rr:px+rr+1]
+        fraction = np.mean(changed[region][circle] > 0)
+        delta = np.max(cv2.absdiff(lab[region], previous_lab[region]), axis=2)[circle]
+        # 新しい差が球の中心付近に残り，前の画像から動いていないときだけ補う．
+        # 数字を隠した球では，丸い形や色の判定を毎回取り直すと確認が途切れる．
+        if fraction >= .6 and np.median(delta) <= 6:
+            result.append(BallCandidate(tuple(track.anchor), track.radius, edge_support=float(fraction)))
+    return result
+
+
 def _to_board_pixels(board, point):
     """Image pixels (one point or rows of points) to the registered pixels of board (inverse of RegisteredBoard.to_image)."""
     inverse = cv2.invertAffineTransform(board.matrix)
@@ -624,6 +650,7 @@ class NovelBallTracker:
         if self._reserved is not None:
             adaptive[self._reserved>0] = 0
         changed = cv2.bitwise_or(changed, adaptive)
+        previous = self._last_corrected
         changed = self._without_occluders(corrected, changed, timestamp)
         accepted = novel_candidates(frame, target, self.board, image, changed)
         if self.attachments.confirmed:
@@ -640,6 +667,7 @@ class NovelBallTracker:
             # Previously accepted surfaces are now background. A newly changed
             # filled object may be a separate sphere even if it touches an old ID.
             accepted = [replace(c, separable=True) for c in accepted]
+        accepted = _continue_pending(lab, previous, changed, self.attachments.pending, accepted)
         self.candidates = accepted
         self.status = 'tracking'
         new_balls = self.attachments.update(accepted, timestamp)
