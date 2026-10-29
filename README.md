@@ -141,6 +141,8 @@ estimate.distance(camera_matrix)    # 的までのおおよその距離(cm)
 
 `--balls` を付けると、学習済みモデル不要の画像処理で新しく付着した球を認識し、日本語の得点パネルを表示します。開始時に映っている球は背景に含め、再加算しません。
 
+的が見つかり，映像の解像度が `calibration/camera.json` と同じなら，左下に的の中心までの距離(cm)とカメラの位置・向きを表示する．D を押す前も表示し，的を見失ったら消す．`--no-pose` で無効にでき，`--print` でも距離を出す．
+
 ```powershell
 $env:PYTHONPATH = "src"
 python -m target_detection.camera --balls --continuous --source "..\的にボール当ててる動画.mp4" --initial-score 20 --realtime

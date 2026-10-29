@@ -10,7 +10,8 @@ import numpy as np
 
 from .background import NovelBallTracker
 from .camera import draw_status
-from .draw import draw_target
+from .draw import draw_pose, draw_target
+from .pose import CALIBRATION, estimate_pose, load_camera
 from .scoring import EventWriter, ScoreKeeper
 from .tracker import TargetTracker
 from .virtual_board import VirtualBoard
@@ -42,6 +43,7 @@ def run_ball_game(args, open_source, latest_reader):
     last_seen = 0.  # when the target was last found, to show how long it has been missing
     started = time.perf_counter()
     try:
+        camera = load_camera() if not getattr(args, 'no_pose', False) and CALIBRATION.exists() else None
         # The original V4L2-only camera opener remains untouched. This added
         # mode also supports Windows cameras using the native backend.
         if sys.platform == 'win32' and args.source.isdigit():
@@ -70,6 +72,7 @@ def run_ball_game(args, open_source, latest_reader):
             cv2.setMouseCallback(window, panel.on_mouse)
         started = time.perf_counter()
         final_frame = None
+        final_view = None
         playback_elapsed = 0.
         while True:
             frame_started = time.perf_counter()
@@ -80,7 +83,7 @@ def run_ball_game(args, open_source, latest_reader):
                 # of attachment. Recording/metrics contain decoded frames only.
                 if is_file and not args.no_window and final_frame is not None:
                     tracker.status = 'finished'
-                    cv2.imshow(window, panel.draw(final_frame, tracker, keeper, board))
+                    cv2.imshow(window, panel.draw(final_view, tracker, keeper, board))
                 while is_file and not args.no_window and final_frame is not None:
                     key = cv2.waitKey(30) & 0xff
                     if key in (ord('q'), 27) or cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
@@ -89,7 +92,7 @@ def run_ball_game(args, open_source, latest_reader):
                         tracker.reset_scores(final_frame, target)
                         keeper.reset()
                         board.clear()
-                        cv2.imshow(window, panel.draw(final_frame, tracker, keeper, board))
+                        cv2.imshow(window, panel.draw(final_view, tracker, keeper, board))
                 break
             final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started
@@ -101,6 +104,19 @@ def run_ball_game(args, open_source, latest_reader):
             except cv2.error as error:
                 print(f'{frames + 1}: 的検出エラー: {error}', file=sys.stderr)
                 target = target_tracker.last = None
+            if camera is not None and len(camera) == 3:
+                if tuple(frame.shape[1::-1]) != camera[2]:
+                    print(f'映像の大きさ {frame.shape[1]}×{frame.shape[0]} がカメラの内部パラメータ'
+                          f'({camera[2][0]}×{camera[2][1]})と違うので，カメラの位置は求めない', file=sys.stderr)
+                    camera = None
+                else:
+                    camera = camera[:2]
+            pose = None
+            if camera is not None and target is not None:
+                try:
+                    pose = estimate_pose(target, *camera)
+                except cv2.error as error:
+                    print(f'{frames + 1}: 距離推定エラー: {error}', file=sys.stderr)
             try:
                 new_balls = tracker.update(frame, target, timestamp)
             except Exception as error:  # the camera moves; one error must not stop the game
@@ -121,13 +137,17 @@ def run_ball_game(args, open_source, latest_reader):
             if target is not None:
                 last_seen = timestamp
             if args.print:
-                print(f'{frames}: {tracker.status} 確定 {len(keeper.events)}球 合計 {keeper.total}点')
+                distance = f' 距離 {pose.distance:.1f}cm' if pose is not None else ''
+                print(f'{frames}: {tracker.status} 確定 {len(keeper.events)}球 合計 {keeper.total}点{distance}')
             render_started = time.perf_counter()
             key = -1
             if panel is not None:
                 # Same as the plain camera mode: the target lines and the TARGET / NO TARGET band.
                 view = draw_target(frame, target) if target is not None else frame.copy()
+                if pose is not None:
+                    draw_pose(view, pose, *camera)
                 draw_status(view, 'found' if target is not None else 'none', fps, timestamp - last_seen)
+                final_view = view
                 shown = panel.draw(view, tracker, keeper, board)
                 if args.output:
                     if writer is None:
