@@ -72,7 +72,9 @@ class AttachmentTracker:
                        and np.linalg.norm(point - t.anchor) < 0.8 * max(radius, t.radius)]
             if matches:
                 distance, index, track = min(matches, key=lambda m: m[0])
-                if distance > 0.45 * track.radius or abs(radius / track.radius - 1) > 0.3:
+                # 小さいボールは輪郭の1〜2画素の違いで半径が数割変わる．相対差だけで確認時間を
+                # リセットすると，遠くで止まっていてもいつまでも確定できないので，画素の誤差も許す．
+                if distance > 0.45 * track.radius or abs(radius - track.radius) > max(2.5, 0.3 * track.radius):
                     track.anchor, track.radius = point.copy(), radius
                     track.first_seen, track.samples, track.analyses = timestamp, [], 1
             else:
