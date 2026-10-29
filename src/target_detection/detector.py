@@ -81,6 +81,7 @@ PARTIAL_RIM_MIN = 0.7
 GAP_PIXELS = 25  # 外縁を探すとき，的ではない画素がこれだけ続いたら的の外に出たとみなす
 LINE_BANDS = ((0.42, 0.64), (0.72, 0.95))  # 白線を探す半径の範囲(外縁を1とした比)
 LINE_MIN_SEPARATION = 20.0  # 白線どうしの最小の角度差(度)
+LINE_RETRY_RADIUS = 120.0  # 処理画像での外縁の平均半径(px)．小さい的だけ，強い白線からの補完を試す
 LINE_MARGIN_DEGREES = 4  # 輪の境目を探すとき，区切りの白線からこの角度以内は使わない
 # 外縁は，中心の円の半径の2倍か，網の大きさのこの割合の遠いほうから外へ探す(中心に集まったボールの山で止まらないように)
 OUTER_SCAN_START = 0.35
@@ -750,7 +751,7 @@ def _fit_with_inner(values, valid, inner_coef):
     return _fit_fourier(np.where(valid, values, ratio * inner), np.ones(NUM_ANGLES, bool))
 
 
-def _find_lines(polar_white, polar_inside, outer_coef):
+def _find_lines(polar_white, polar_inside, outer_coef, *, peak_ratio=0.5):
     """区画を分ける8本の白線の角度を求める．
 
     ボールなどで見えない白線は，反対側(180° 先)の白線から補う．
@@ -772,7 +773,7 @@ def _find_lines(polar_white, polar_inside, outer_coef):
     peaks = []
     min_gap = LINE_MIN_SEPARATION * num_angles / 360
     for i in np.argsort(profile)[::-1]:
-        if profile[i] < 0.5 * profile.max() or len(peaks) == layout.NUM_SECTORS:
+        if profile[i] < peak_ratio * profile.max() or len(peaks) == layout.NUM_SECTORS:
             break
         if all(min(abs(i - j), num_angles - abs(i - j)) >= min_gap for j in peaks):
             peaks.append(i)
@@ -793,7 +794,12 @@ def _find_lines(polar_white, polar_inside, outer_coef):
         opposite = (a + 180) % 360
         if all(_angle_diff(opposite, b) >= LINE_MIN_SEPARATION for b in lines):
             lines.append(opposite)
-    if len(lines) != layout.NUM_SECTORS:
+    if len(lines) != layout.NUM_SECTORS or _pair_error(lines) > LINE_PAIR_MAX:
+        # 遠くて白線が1本薄くなると，数字などの弱い山が8本目に入る．通常の候補で向かい合う線が
+        # そろわないときだけ，強い山から選び直し，欠けた白線を反対側から補う．斜めの的では
+        # 本物の白線にも強弱があるので，最初から条件を厳しくしない．補った後も180°の対応を確かめる．
+        if peak_ratio == 0.5 and outer.mean() <= LINE_RETRY_RADIUS:
+            return _find_lines(polar_white, polar_inside, outer_coef, peak_ratio=0.8)
         return None
     return np.sort(lines)
 
