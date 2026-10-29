@@ -216,6 +216,10 @@ BALL_REST = 2.5
 # and the thin strip left where a head covering the rim moved away split into pieces of 0.02-0.033.
 TARGET_MIN_SIZE = .035
 
+# 明るさを補正したLab画像で，球の差として残す値．同じ緑の区画に付いた緑の球は
+# 差が18以下の本体と，差の大きい小さな影に分かれるので，本体の差も拾って丸い領域にする．
+BALL_CHANGE = 12
+
 # A head or a hand in front of the board comes from outside it; a ball stays on it. A change
 # outside the board larger than OCCLUDER_AREA (relative to the square of the outer radius; a ball
 # sticking out over the rim is below 0.006) marks the changes on the board within OCCLUDER_REACH
@@ -613,7 +617,7 @@ class NovelBallTracker:
                 self.attachments.pending.clear()
                 return []
         corrected = self.board.correct_illumination(image)
-        changed = self.board.difference(corrected, 18, corrected=True)
+        changed = self.board.difference(corrected, BALL_CHANGE, corrected=True)
         adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
         adaptive = cv2.morphologyEx(adaptive, cv2.MORPH_OPEN,
                                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
