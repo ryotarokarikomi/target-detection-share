@@ -36,7 +36,7 @@ def run_ball_game(args, open_source, latest_reader):
     # unless --continuous.
     tracker = NovelBallTracker(args.confirm_seconds, analysis_max_side=getattr(args, 'ball_max_side', 640),
                                virtual=board, gated=not getattr(args, 'continuous', False),
-                               detect_seconds=getattr(args, 'detect_seconds', 5.))
+                               detect_seconds=getattr(args, 'detect_seconds', 0.))
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
     fps = 0.

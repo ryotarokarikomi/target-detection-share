@@ -400,7 +400,7 @@ class NovelBallTracker:
     visible at reset, including unconfirmed ones, cannot become a new throw.
     """
     def __init__(self, confirm_seconds=.6, analysis_interval=.075, analysis_max_side=640,
-                 virtual=None, rebuild_seconds=.5, gated=False, detect_seconds=5.):
+                 virtual=None, rebuild_seconds=.5, gated=False, detect_seconds=0.):
         if analysis_max_side < 256:
             raise ValueError('Ball analysis size must be at least 256 pixels')
         # gated: look for new balls only while detecting (arm), as the robot does: find the target,
@@ -408,7 +408,8 @@ class NovelBallTracker:
         # backgrounds before and after a move made false balls, so nothing is counted then, and the
         # scored balls are drawn from the virtual board on the target where it is now.
         self.gated = gated
-        self.detect_seconds = detect_seconds  # how long to wait for the ball after the background is recorded
+        # 背景を記録してからボールを待つ秒数．0 以下なら，ボールを見つけるか次に検出を始めるまで待ち続ける
+        self.detect_seconds = detect_seconds
         self._armed = False
         self._arm_requested = False
         self._armed_until = None
@@ -604,8 +605,9 @@ class NovelBallTracker:
 
     def arm(self):
         """Start detecting (gated): record the background at the next frame with the target, then
-        count the first new ball, or give up after detect_seconds. Call it before shooting, and
-        shoot when status becomes 'tracking' (the background must not include the ball)."""
+        count the first new ball, or give up after detect_seconds (never, if it is 0). Call it before
+        shooting, and shoot when status becomes 'tracking' (the background must not include the ball).
+        Calling it again while detecting records the background again and starts over (外れた発射の次など)."""
         self._arm_requested = True
 
     @property
@@ -649,7 +651,7 @@ class NovelBallTracker:
         if timestamp-self._last_analysis < self.analysis_interval:
             return []
         self._last_analysis = timestamp
-        if self.gated and not self._armed:
+        if self.gated and (not self._armed or self._arm_requested):
             if not self._arm_requested:
                 self.status = 'idle'
                 self.attachments.pending.clear()
@@ -697,7 +699,7 @@ class NovelBallTracker:
             return []
         if self.gated:
             if self._armed_until is None:
-                self._armed_until = timestamp+self.detect_seconds
+                self._armed_until = timestamp+self.detect_seconds if self.detect_seconds > 0 else np.inf
             elif timestamp > self._armed_until:  # no ball came
                 self._armed = False
                 self.status = 'idle'

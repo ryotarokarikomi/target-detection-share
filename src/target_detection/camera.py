@@ -130,8 +130,9 @@ def main():
     parser.add_argument("--ball-max-side", type=int, default=640, help="球の背景解析画像の上限。小さくすると軽くなる(既定: 640、最小: 256)")
     parser.add_argument("--continuous", action="store_true",
                         help="--balls 時に，いつも新しいボールを探す(既定は D キーなどで検出を始めた間だけ)")
-    parser.add_argument("--detect-seconds", type=float, default=5.0,
-                        help="--balls 時に，検出を始めて背景を記録したあと，ボールを待つ秒数(既定: 5)")
+    parser.add_argument("--detect-seconds", type=float, default=0.0,
+                        help="--balls 時に，検出を始めて背景を記録したあと，ボールを待つ秒数．"
+                             "0 なら，ボールを見つけるか次に検出を始めるまで待つ(既定: 0)")
     parser.add_argument("--no-partial", action="store_true", help="的が見つからないときに，一部から場所を推定しない")
     args = parser.parse_args()
     if args.balls:
@@ -139,7 +140,7 @@ def main():
         run_ball_game(args, open_source, LatestFrameReader)
         return
     if (args.realtime or args.events or args.metrics or args.font or args.initial_score or args.ball_max_side != 640
-            or args.continuous or args.detect_seconds != 5.0):
+            or args.continuous or args.detect_seconds != 0.0):
         parser.error("--realtime / --events / --metrics / --font / --initial-score / --ball-max-side / --continuous / "
                      "--detect-seconds には --balls が必要です")
 
