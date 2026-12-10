@@ -31,6 +31,10 @@ class _Track:
     analyses: int = 1  # how many times the candidates were looked at since first_seen
 
 
+# 確認中のボールの半径がこの割合(小さいほうの半径に対して)より大きく変わったら，確認の時間をやり直す
+RADIUS_JUMP = 0.6
+
+
 class AttachmentTracker:
     """Image-independent persistence filter, in registered board pixels."""
     def __init__(self, confirm_seconds=0.6, max_gap=0.18):
@@ -74,7 +78,9 @@ class AttachmentTracker:
                 distance, index, track = min(matches, key=lambda m: m[0])
                 # 小さいボールは輪郭の1〜2画素の違いで半径が数割変わる．相対差だけで確認時間を
                 # リセットすると，遠くで止まっていてもいつまでも確定できないので，画素の誤差も許す．
-                if distance > 0.45 * track.radius or abs(radius - track.radius) > max(2.5, 0.3 * track.radius):
+                # 遠いボールは，影とつながった大きな円(半径が約 1.5 倍)とボールだけの円を行き来するので，
+                # 中心が動かなければ，小さいほうの半径の RADIUS_JUMP 倍までの違いではやり直さない．
+                if distance > 0.45 * track.radius or abs(radius - track.radius) > max(2.5, RADIUS_JUMP * min(radius, track.radius)):
                     track.anchor, track.radius = point.copy(), radius
                     track.first_seen, track.samples, track.analyses = timestamp, [], 1
             else:

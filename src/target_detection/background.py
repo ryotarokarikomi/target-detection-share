@@ -203,6 +203,21 @@ def novel_candidates(frame, target, board, image, changed):
     return accepted
 
 
+# ボールの影．明るさを補正した Lab 画像(L は 0〜255)で，円の内側(半径の SHADOW_INSIDE 倍)が背景より
+# 平均で SHADOW_DARK より暗くなり，明るさの差の標準偏差が SHADOW_FLAT より小さく(一様に暗い)，
+# 色(a, b)の差の平均が SHADOW_COLOR より小さいものは，ボールとして数えない．
+# ただし，近く(大きいほうの半径の SHADOW_NEAR 倍以内)に影でないボールの候補か確定したボールがあるときだけ．
+# 2.5m の実写(data/virtual_truth_250.mp4)の確定の時点で，影は標準偏差 3〜12・色 2〜11 で，ボールの中心から
+# 半径の 1.2〜3.4 倍の所にあった(3.4 倍は，影の近い所がボールと一緒に背景になったあとに残った下の端)．
+# 黄の区画の赤いボールも標準偏差 12.8・色 14 と影に近いので，近さも条件にする．
+SHADOW_INSIDE = .7
+SHADOW_DARK = 10
+SHADOW_FLAT = 18
+SHADOW_COLOR = 12
+SHADOW_NEAR = 4
+# 背景の色(a, b)の長さがこれ以下なら灰色(白線・数字)とみなし，色の差をそのまま色合いの変わり方にする
+SHADOW_GRAY = 5
+
 # Smallest radius of a new ball relative to the median radius of the confirmed balls.
 MIN_BALL_SIZE = .5
 
@@ -287,6 +302,52 @@ def _ballness(lab, center, radius):
     inside, ring = inside[::max(1, len(inside)//150)], ring[::max(1, len(ring)//300)]
     nearest = np.linalg.norm(inside[:, None]-ring[None], axis=2).min(axis=1)
     return float(np.percentile(nearest, 75))
+
+
+def _shadow_stats(lab, background, center, radius):
+    """円の内側(半径の SHADOW_INSIDE 倍)で，背景からの明るさの差の平均と標準偏差，色合いの変わり方の平均を返す．
+
+    影は色を灰色の側へ薄くするだけで，色合いは変えない．色(a, b)の差のうち，背景の色の向きに沿って
+    薄くなった分は数えず，向きから外れた分と，濃くなった分だけを色合いの変わり方とする．
+    """
+    x, y = np.asarray(center, float)
+    reach = SHADOW_INSIDE*radius
+    x0, y0 = max(0, int(x-reach)), max(0, int(y-reach))
+    x1, y1 = min(lab.shape[1], int(x+reach)+1), min(lab.shape[0], int(y+reach)+1)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    inside = np.hypot(xx-x, yy-y) <= reach
+    if not inside.any():
+        return 0., 0., 0.
+    before = background[y0:y1, x0:x1][inside].astype(np.float32)
+    delta = lab[y0:y1, x0:x1][inside].astype(np.float32)-before
+    chroma = before[:, 1:]-128
+    length = np.linalg.norm(chroma, axis=1, keepdims=True)
+    direction = np.where(length > SHADOW_GRAY, chroma/np.maximum(length, 1e-6), 0)
+    along = (delta[:, 1:]*direction).sum(1)
+    across = np.linalg.norm(delta[:, 1:]-along[:, None]*direction, axis=1)
+    return float(delta[:, 0].mean()), float(delta[:, 0].std()), float((across+np.maximum(along, 0)).mean())
+
+
+def _is_shadow(lab, background, center, radius):
+    """ボールの影のように見えるか．影は背景より一様に暗くなるだけで，色はほとんど変わらない．
+
+    ボールは，区画と同じ色でも光の当たる所と陰になる所があるので，明るさの差がばらつく．
+    """
+    dark, spread, color = _shadow_stats(lab, background, center, radius)
+    return dark < -SHADOW_DARK and spread < SHADOW_FLAT and color < SHADOW_COLOR
+
+
+def _without_shadows(lab, background, candidates, confirmed):
+    """ボールのすぐそばにある影を候補から除く．
+
+    影はボールがなければできないので，影のように見えても，近く(大きいほうの半径の SHADOW_NEAR 倍以内)に
+    影でない候補か確定したボールがなければ残す(一様に暗く写るボールを消さないため)．
+    """
+    shadow = [_is_shadow(lab, background, c.center, c.radius) for c in candidates]
+    balls = [(np.asarray(c.center), c.radius) for c, s in zip(candidates, shadow) if not s]
+    balls += [(np.asarray(b.center), b.radius) for b in confirmed]
+    return [c for c, s in zip(candidates, shadow)
+            if not s or not any(np.linalg.norm(np.asarray(c.center)-p) < SHADOW_NEAR*max(c.radius, r) for p, r in balls)]
 
 
 def _moved(previous, image, mask):
@@ -668,6 +729,7 @@ class NovelBallTracker:
             # filled object may be a separate sphere even if it touches an old ID.
             accepted = [replace(c, separable=True) for c in accepted]
         accepted = _continue_pending(lab, previous, changed, self.attachments.pending, accepted)
+        accepted = _without_shadows(lab, self.board.lab, accepted, self.attachments.confirmed)
         self.candidates = accepted
         self.status = 'tracking'
         new_balls = self.attachments.update(accepted, timestamp)
