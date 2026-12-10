@@ -104,6 +104,14 @@ DISC_SUPPORT = 0.9
 # 白線の直線は大まかな中心から LINE_NEAR_CENTER 以内を通るものだけを使う
 # (中心の円が隠れて大まかな中心がずれても入るように，また輪の境目の円(0.42〜)の接線を拾わないように)
 WEB_PERCENTILE = 98
+# 白線と境目は，色の付いた区画の凸包の中だけで探す(_colored_hull)．区画を白線をまたいでつなぐ円の直径，
+# 凸包を広げる円の直径(REFERENCE_SIZE の画像での画素)と，絞るのに要る凸包の面積(中心の円に対する倍率)
+HULL_CLOSE = 15
+HULL_CLOSE_DISC = 0.7  # 区画をつなぐ円の直径の下限(中心の円の半径に対する倍率)
+HULL_CLOSE_BOARD = 0.05  # 同じく，的の大まかな楕円の短い径に対する倍率
+HULL_MARGIN = 5
+HULL_MIN_AREA = 9
+HULL_CANDIDATES = 5  # 凸包が中心を囲むかを調べる領域の数(大きい順)
 LINE_SHRINK = 3
 LINE_HOUGH_THETA = 0.5  # 度
 LINE_MIN_VOTES = 0.5
@@ -278,7 +286,7 @@ def _locate(image, unit, whole=True):
     for name in HUE_RANGES:
         colored |= masks[name]
     board = _board_ellipse(colored, unit)
-    masks["web"] = _white_web(masks["white"], rough[0], disc_radii, board)
+    masks["web"] = _white_web(masks["white"] & _colored_hull(colored, rough[0], disc_radii, unit, board), rough[0], disc_radii, board)
     # 網の大きさ(ほぼ外縁の半径)．中心の円の大きさは，ボールで欠けると小さな欠片を円と取り違えることがあるので，これも使う
     web_points = cv2.findNonZero(masks["web"])
     web_points = np.zeros((0, 2)) if web_points is None else web_points.reshape(-1, 2).astype(np.float64)
@@ -603,6 +611,35 @@ def _adapt_thresholds(hsv, disc):
     white = pixels[(pixels[:, 1] <= WHITE_MAX_SAT) & (pixels[:, 2] >= MIN_WHITE_VALUE), 2]
     white_value = max(MIN_WHITE_VALUE, int(WHITE_VALUE_RATIO * np.median(white))) if len(white) >= 20 else MIN_WHITE_VALUE
     return saturation, white_value
+
+
+def _colored_hull(colored, center, disc_radii, unit, board=None):
+    """中心を含む色の付いた領域の凸包(的の外縁の内側)を 0/1 の配列で返す．求まらなければ全体を 1 にする．
+
+    的を留める白い留め具やホワイトボードの白は，外縁の黒い縁が細く写ると白線とつながり，
+    白線の交点が的の外に出る．白線と輪の境目は色の付いた区画に挟まれているので，その凸包の中だけを使う．
+    区画を分ける白線をまたいで1つの領域にするため，白線より太い円で閉じてから選ぶ．
+    中心にボールが集まると，中心の画素はボールの上にあるので，凸包が中心を囲む領域のうち最も大きいものを選ぶ．
+    """
+    everything = np.ones_like(colored)
+    # 白線の太さは的の大きさで変わるので，中心の円の半径と，的の大まかな楕円(board)の短い径に対する大きさも下限にする．
+    # 中心の円はボールで欠けると小さく求まるので，楕円があればそれも使う
+    size = max(HULL_CLOSE * unit, HULL_CLOSE_DISC * disc_radii[1], HULL_CLOSE_BOARD * min(board[1]) if board is not None else 0)
+    closed = cv2.morphologyEx(colored, cv2.MORPH_CLOSE, _disk(size))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(closed)
+    point = tuple(float(v) for v in center)
+    hull = None
+    for label in 1 + np.argsort(stats[1:, cv2.CC_STAT_AREA])[::-1][:HULL_CANDIDATES]:
+        candidate = cv2.convexHull(cv2.findNonZero((labels == label).astype(np.uint8)))
+        if cv2.pointPolygonTest(candidate, point, False) >= 0:
+            hull = candidate
+            break
+    # 中心の円より十分大きくなければ，区画がつながらなかったとみなして絞らない
+    if hull is None or cv2.contourArea(hull) < HULL_MIN_AREA * np.pi * disc_radii[1] ** 2:
+        return everything
+    mask = np.zeros_like(colored)
+    cv2.fillConvexPoly(mask, hull, 1)
+    return cv2.dilate(mask, _disk(HULL_MARGIN * unit))
 
 
 def _white_web(white, center, disc_radii, board=None):
