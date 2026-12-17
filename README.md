@@ -206,6 +206,7 @@ while True:
 | `unaligned` | 背景と重ね合わせられない |
 
 - `balls.armed` が `False` に戻ったら，ボールを1つ数え終わった(または取り消された)．
+- 検出中に，ロボットや人がカメラと的の間に 0.3 秒以上入ると，その検出は取り消される(`status` が `cancelled`)．ロボットが的の前を通るときは，通り終わってから `arm()` を呼ぶか，取り消されたら `arm()` を呼び直す．
 - 得点を 0 に戻すときは `keeper.reset()` と `balls.reset_scores(frame, target)`．
 - 画面の表示は要らない．アプリの全体の流れは `game.py` を見る．
 
