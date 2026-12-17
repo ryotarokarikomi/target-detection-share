@@ -66,6 +66,8 @@ def run_ball_game(args, open_source, latest_reader):
         rate = (capture.get(cv2.CAP_PROP_FPS) if is_file else 0) or 30
         raw_capture, focus_locked = capture, is_file
         if not is_file:
+            raw_capture.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # 前に固定したピントはカメラに残るので，いったん自動に戻す
+        if not is_file:
             capture = latest_reader(capture)
         if args.events:
             event_writer = EventWriter(args.events)
