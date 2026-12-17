@@ -16,6 +16,11 @@ from .scoring import EventWriter, ScoreKeeper
 from .tracker import TargetTracker
 from .virtual_board import VirtualBoard
 
+# D を押して背景を記録したあと，ボールを探している間は，的の検出をこのフレーム数に1回にする．
+# 検出中はカメラを動かさない前提で，的の検出が1フレームの処理の大半(約 80ms)を占め，
+# 1 秒に 5 フレームほどしか調べられず，ボールの確定(8回見える)に時間がかかっていた
+TARGET_EVERY = 5
+
 
 def run_ball_game(args, open_source, latest_reader):
     cv2.setNumThreads(2)
@@ -39,6 +44,7 @@ def run_ball_game(args, open_source, latest_reader):
                                detect_seconds=getattr(args, 'detect_seconds', 0.))
     target_tracker = TargetTracker(args.max_side, smooth=not args.no_smooth)
     frames, found = 0, 0
+    held = None  # 最後に的の検出をしたときの結果
     fps = 0.
     last_seen = 0.  # when the target was last found, to show how long it has been missing
     started = time.perf_counter()
@@ -100,10 +106,13 @@ def run_ball_game(args, open_source, latest_reader):
             if args.no_track:
                 target_tracker.last = None
             try:
-                target = target_tracker.update(frame)
+                if tracker.armed and tracker.status == 'tracking' and held is not None and frames % TARGET_EVERY:
+                    target = held  # 検出中は前の的を使う(人が入って重ね合わせられなければ毎フレームに戻る)
+                else:
+                    target = held = target_tracker.update(frame)
             except cv2.error as error:
                 print(f'{frames + 1}: 的検出エラー: {error}', file=sys.stderr)
-                target = target_tracker.last = None
+                target = target_tracker.last = held = None
             if camera is not None and len(camera) == 3:
                 if tuple(frame.shape[1::-1]) != camera[2]:
                     print(f'映像の大きさ {frame.shape[1]}×{frame.shape[0]} がカメラの内部パラメータ'
