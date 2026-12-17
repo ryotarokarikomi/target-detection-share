@@ -20,9 +20,6 @@ from .virtual_board import VirtualBoard
 # 検出中はカメラを動かさない前提で，的の検出が1フレームの処理の大半(約 80ms)を占め，
 # 1 秒に 5 フレームほどしか調べられず，ボールの確定(8回見える)に時間がかかっていた
 TARGET_EVERY = 5
-# カメラを開いてからこの秒数たったら，自動ピントを切って，そのときの位置で止める．
-# 人が入るとピントが合い直し，ぼやけた画面を背景にしたあとピントが合うと，的の数字や線をボールとして3つ数えた
-FOCUS_LOCK_SECONDS = 3.
 
 
 def run_ball_game(args, open_source, latest_reader):
@@ -108,7 +105,11 @@ def run_ball_game(args, open_source, latest_reader):
                 break
             final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started
-            if not focus_locked and timestamp >= FOCUS_LOCK_SECONDS:
+            # 最初に検出を始めたとき(D・ボタン・ロボットの arm())に，自動ピントを切って，そのときの位置で止める．
+            # 検出を始めるときは的がしっかり写っている前提なので，それまでに的に合っている．人が入るとピントが合い直し，
+            # ぼやけた画面を背景にしたあとピントが合うと，的の数字や線をボールとして3つ数えた．
+            # 起動して3秒で止める案は，まだぼやけているうちに止まった
+            if not focus_locked and tracker.armed:
                 focus_locked = True
                 if raw_capture.set(cv2.CAP_PROP_AUTOFOCUS, 0):
                     print('ピントを固定した', flush=True)
