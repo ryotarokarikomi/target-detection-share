@@ -106,6 +106,9 @@ WEB_PERCENTILE = 98
 # 白線と境目は，色の付いた区画の凸包の中だけで探す(_colored_hull)．区画を白線をまたいでつなぐ円の直径，
 # 凸包を広げる円の直径(REFERENCE_SIZE の画像での画素)と，絞るのに要る凸包の面積(中心の円に対する倍率)
 HULL_CLOSE = 15
+# 区画をつなぐ円の直径がこれ(px)より大きいときは，画像を縮めてから閉じる．人が中心の円を隠すと，
+# 的全体を中心の円とみなして直径が 500px ほどになり，閉じるだけで 2.6 秒かかってアプリが固まった
+HULL_CLOSE_MAX = 41
 HULL_CLOSE_DISC = 0.7  # 区画をつなぐ円の直径の下限(中心の円の半径に対する倍率)
 HULL_CLOSE_BOARD = 0.05  # 同じく，的の大まかな楕円の短い径に対する倍率
 HULL_MARGIN = 5
@@ -624,7 +627,7 @@ def _colored_hull(colored, center, disc_radii, unit, board=None):
     # 白線の太さは的の大きさで変わるので，中心の円の半径と，的の大まかな楕円(board)の短い径に対する大きさも下限にする．
     # 中心の円はボールで欠けると小さく求まるので，楕円があればそれも使う
     size = max(HULL_CLOSE * unit, HULL_CLOSE_DISC * disc_radii[1], HULL_CLOSE_BOARD * min(board[1]) if board is not None else 0)
-    closed = cv2.morphologyEx(colored, cv2.MORPH_CLOSE, _disk(size))
+    closed = _close(colored, size)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(closed)
     point = tuple(float(v) for v in center)
     hull = None
@@ -964,6 +967,18 @@ def _ellipse_residual(ellipse, points):
 
 def _inside_ellipse(ellipse, x, y):
     return _ellipse_rho(ellipse, np.stack([x, y], 1).astype(np.float64)) < 1
+
+
+def _close(mask, size):
+    """0/1 の mask を直径 size の円で閉じる．円が HULL_CLOSE_MAX より大きければ，縮めた画像で閉じて元の大きさに戻す．"""
+    if size <= HULL_CLOSE_MAX:
+        return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _disk(size))
+    factor = int(np.ceil(size / HULL_CLOSE_MAX))
+    h, w = mask.shape[:2]
+    small = cv2.resize(mask, (max(1, w // factor), max(1, h // factor)), interpolation=cv2.INTER_AREA)
+    small = np.uint8(small > 0)
+    closed = cv2.morphologyEx(small, cv2.MORPH_CLOSE, _disk(size / factor))
+    return np.uint8(cv2.resize(closed, (w, h), interpolation=cv2.INTER_NEAREST) > 0) | mask
 
 
 def _disk(size):
