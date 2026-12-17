@@ -240,6 +240,16 @@ BALL_CHANGE = 12
 # 人が出たあとに探し直すと，手の跡や影をボールとして数えた．1フレームだけ的の検出が落ちても取り消さないよう少し待つ
 CANCEL_SECONDS = .3
 
+# 背景を記録している間に，的の写りのくっきり具合(ラプラシアンの分散)の最大と最小の比がこれを超えたら，
+# ピントが合い直している途中とみなして記録をやり直す．ぼやけた画面を背景にしたあとピントが合うと，
+# 的の数字や線をボールとして数えた．止まっているときの比は録画で 1.03 ほど(中央値)
+SHARP_STEADY = 1.1
+
+
+def _sharpness(image, mask):
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_64F)[mask > 0].var())
+
 # A head or a hand in front of the board comes from outside it; a ball stays on it. A change
 # outside the board larger than OCCLUDER_AREA (relative to the square of the outer radius; a ball
 # sticking out over the rim is below 0.006) marks the changes on the board within OCCLUDER_REACH
@@ -428,6 +438,7 @@ class NovelBallTracker:
         self._last_analysis = float('-inf')
         self._startup_time = None
         self._startup = []
+        self._startup_sharp = []
         self._restart = False  # record the background again at the next aligned frame (reset_scores)
         self.candidates = []
         self._knn = None
@@ -706,11 +717,16 @@ class NovelBallTracker:
             self._startup_time = timestamp
             self._startup = []
         if self._startup_time is not None:
-            if self._startup and _moved(self._startup[-1], image, self.board.mask):
+            sharp = _sharpness(image, self.board.mask)
+            if self._startup and (_moved(self._startup[-1], image, self.board.mask)
+                                  or max(self._startup_sharp + [sharp]) > SHARP_STEADY*min(self._startup_sharp + [sharp])):
                 self._startup_time = timestamp
                 self._startup = []
+            if not self._startup:
+                self._startup_sharp = []
             self._startup.append(image)
-            self._startup = self._startup[-8:]
+            self._startup_sharp.append(sharp)
+            self._startup, self._startup_sharp = self._startup[-8:], self._startup_sharp[-8:]
             self.status = 'relocating' if self._relocating and not self.gated else 'initializing'
             if timestamp-self._startup_time < .6 or len(self._startup) < 5:
                 return []

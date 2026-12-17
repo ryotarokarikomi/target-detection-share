@@ -61,9 +61,9 @@ def run_ball_game(args, open_source, latest_reader):
         else:
             capture = open_source(args.source, args.width, args.height)
         rate = (capture.get(cv2.CAP_PROP_FPS) if is_file else 0) or 30
-        raw_capture, focus_locked = capture, is_file
         if not is_file:
-            raw_capture.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # 前に固定したピントはカメラに残るので，いったん自動に戻す
+            # 前の版でピントを固定した設定はカメラに残るので，自動に戻す(ピントが落ち着くまでは背景を記録しない)
+            capture.set(cv2.CAP_PROP_AUTOFOCUS, 1)
         if not is_file:
             capture = latest_reader(capture)
         if args.events:
@@ -105,16 +105,6 @@ def run_ball_game(args, open_source, latest_reader):
                 break
             final_frame = frame
             timestamp = frames / rate if is_file else time.perf_counter() - started
-            # 最初に検出を始めたとき(D・ボタン・ロボットの arm())に，自動ピントを切って，そのときの位置で止める．
-            # 検出を始めるときは的がしっかり写っている前提なので，それまでに的に合っている．人が入るとピントが合い直し，
-            # ぼやけた画面を背景にしたあとピントが合うと，的の数字や線をボールとして3つ数えた．
-            # 起動して3秒で止める案は，まだぼやけているうちに止まった
-            if not focus_locked and tracker.armed:
-                focus_locked = True
-                if raw_capture.set(cv2.CAP_PROP_AUTOFOCUS, 0):
-                    print('ピントを固定した', flush=True)
-                else:
-                    print('このカメラではピントを固定できない', file=sys.stderr)
             t0 = time.perf_counter()
             if args.no_track:
                 target_tracker.last = None
