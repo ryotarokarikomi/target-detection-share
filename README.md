@@ -19,6 +19,12 @@ src/target_detection/
 ├── pose.py       # 的に対するカメラの位置と向き
 ├── partial.py    # 的の一部しか写っていないときに場所を推定する
 ├── virtual_board.py  # 仮想の的(点を付けたボールを，正面から見た的の上にためる)
+├── background.py # 付いたボールの検出(NovelBallTracker)
+├── attachment.py # ボールが付いたかの確認
+├── scoring.py    # 点数の記録(ScoreKeeper)
+├── balls.py      # ボールの候補
+├── scoreboard.py # 得点パネル
+├── game.py       # ボールの得点のアプリ(camera.py --balls)
 ├── camera.py     # カメラや動画からリアルタイムで検出するアプリ
 └── __main__.py   # 画像1枚から検出するコマンド
 calibration/camera.json  # カメラ(Anker PowerConf C200，1280×720)の内部パラメータ．pose.py で使う
@@ -137,6 +143,71 @@ estimate.distance(camera_matrix)    # 的までのおおよその距離(cm)
 - 的全体が，余裕を持って画面に入るように置く．
 - カメラを立ち上げた直後の約3秒は，ピントが合わずぼやけて見つからないことがある．
 - 中心にボールが集まって中心の円が隠れても，白線から中心を求めるのでずれにくい．
+
+## ボールの得点の説明書
+### アプリで使う
+```
+PYTHONPATH=src python -m target_detection.camera --balls --source 0
+```
+1. 起動したら，的全体が写り，ピントが合うまで待つ．
+2. 発射の前に D キー(または「ボール検出」ボタン)を押す．約 0.6 秒で背景を記録し，「発射してください」と出る．
+3. ボールを発射する．付いてから約 1 秒で確定し，点数が足される．
+4. 次のボールも，発射の前に D を押す．
+
+| キー | 働き |
+|---|---|
+| D | 検出を始める(1回で1つ数える) |
+| R | 得点と履歴を 0 に戻す |
+| Q / Esc | 終わる |
+
+- 検出中に人や手が入ると，その検出は取り消され，「D を押し直してください」と出る．その間に付いたボールは数えない．
+- 検出中はカメラと的を動かさない．
+- 画面の左上の fps が，検出中に 8 以上あればよい．低い PC では，確定まで時間がかかる．
+
+### ロボットのプログラムから使う
+カメラのフレームを読むたびに，的とボールを調べる．発射の前に `arm()` を呼ぶ(D キーと同じ)．
+```python
+import time
+import cv2
+from target_detection import TargetTracker
+from target_detection.background import NovelBallTracker
+from target_detection.scoring import ScoreKeeper
+from target_detection.virtual_board import VirtualBoard
+
+capture = cv2.VideoCapture(0)
+target_tracker = TargetTracker()
+board = VirtualBoard()
+balls = NovelBallTracker(virtual=board, gated=True)
+keeper = ScoreKeeper()
+
+balls.arm()  # 発射の前に呼ぶ
+while True:
+    ok, frame = capture.read()
+    if not ok:
+        break
+    target = target_tracker.update(frame)
+    for ball in balls.update(frame, target, time.perf_counter()):
+        event = keeper.add(ball, target, time.perf_counter())
+        if event is not None:
+            board.add(event, target, ball.radius)
+            print(event.score, event.total)  # このボールの点数と合計
+    if balls.status == 'cancelled':
+        balls.arm()  # 人や手が入って取り消された．検出し直す
+```
+`balls.status` の値:
+
+| 値 | 意味 |
+|---|---|
+| `idle` | 検出していない(`arm()` を待っている) |
+| `initializing` | 背景を記録している |
+| `tracking` | ボールを探している |
+| `cancelled` | 人や手が入って取り消した(`arm()` を呼び直す) |
+| `no_target` | 的が見つからない，または人や手が前にいる |
+| `unaligned` | 背景と重ね合わせられない |
+
+- `balls.armed` が `False` に戻ったら，ボールを1つ数え終わった(または取り消された)．
+- 得点を 0 に戻すときは `keeper.reset()` と `balls.reset_scores(frame, target)`．
+- 画面の表示は要らない．アプリの全体の流れは `game.py` を見る．
 
 ## 付着ボールの認識・累積得点（追加機能）
 
