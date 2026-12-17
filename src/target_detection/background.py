@@ -235,6 +235,11 @@ TARGET_MIN_SIZE = .035
 # 差が18以下の本体と，差の大きい小さな影に分かれるので，本体の差も拾って丸い領域にする．
 BALL_CHANGE = 12
 
+# D を押して背景を記録したあと，人や手が的の前にいる・重ね合わせられない・的が見つからない状態が
+# この秒数続いたら，その D を取り消す(D を押し直してもらう)．その間に付いたボールは数えない．
+# 人が出たあとに探し直すと，手の跡や影をボールとして数えた．1フレームだけ的の検出が落ちても取り消さないよう少し待つ
+CANCEL_SECONDS = .3
+
 # A head or a hand in front of the board comes from outside it; a ball stays on it. A change
 # outside the board larger than OCCLUDER_AREA (relative to the square of the outer radius; a ball
 # sticking out over the rim is below 0.006) marks the changes on the board within OCCLUDER_REACH
@@ -440,6 +445,8 @@ class NovelBallTracker:
         self._occluded_since = None  # when something in front of the board was first seen (_without_occluders)
         # D を押して検出している間に，人や手が的の前にいる(重ね合わせられないときも含む)．アプリは的なしとして扱う
         self.occluded = False
+        self.cancelled = False  # 検出中に人や手が入って，D を取り消した(次に D を押すまで)
+        self._interrupted_since = None
         self._last_corrected = None  # the previous analysed image, to see whether the occluder is still
 
     def _background_model(self):
@@ -605,6 +612,16 @@ class NovelBallTracker:
                 cv2.circle(self._reserved, tuple(np.rint(ball.center).astype(int)), round(ball.radius*1.5), 255, -1)
         return [self.board.to_image(b) for b in new_balls]
 
+    def _interrupt(self, timestamp):
+        """検出中(背景を記録したあと)に的が見えない．CANCEL_SECONDS 続いたら，この D を取り消す．"""
+        if not (self.gated and self._armed and self._startup_time is None):
+            return
+        if self._interrupted_since is None:
+            self._interrupted_since = timestamp
+        elif timestamp-self._interrupted_since >= CANCEL_SECONDS:
+            self._armed, self.cancelled, self._interrupted_since = False, True, None
+            self.attachments.pending.clear()
+
     def arm(self):
         """Start detecting (gated): record the background at the next frame with the target, then
         count the first new ball, or give up after detect_seconds (never, if it is 0). Call it before
@@ -650,16 +667,18 @@ class NovelBallTracker:
         if target is None:
             self.status = 'no_target'
             self.attachments.missing(timestamp)
+            self._interrupt(timestamp)
             return []
         if timestamp-self._last_analysis < self.analysis_interval:
             return []
         self._last_analysis = timestamp
         if self.gated and (not self._armed or self._arm_requested):
             if not self._arm_requested:
-                self.status = 'idle'
+                self.status = 'cancelled' if self.cancelled else 'idle'
                 self.attachments.pending.clear()
                 return []
-            self._arm_requested, self._armed = False, True
+            self._arm_requested, self._armed, self.cancelled = False, True, False
+            self._interrupted_since = None
             self._aligned_target = None
             self._rebuild(frame, target, timestamp)  # records the background, carrying the scored balls over
         if self.board is None:
@@ -672,6 +691,7 @@ class NovelBallTracker:
             # 検出している間はカメラを動かさない前提なので，背景を記録し直さずに，また重ね合わせられるまで待つ．
             # 人が的を隠して重ね合わせられないとき，記録し直すと，その間に付いたボールが背景に入った
             self.occluded = self.gated
+            self._interrupt(timestamp)
             if self._unaligned_since is None:
                 self._unaligned_since = timestamp
             elif self.gated:
@@ -716,13 +736,15 @@ class NovelBallTracker:
         corrected = self.board.correct_illumination(image)
         if self.gated:
             # 人や手が的の前にいる間はボールを探さない(検出している間は的がしっかり写っている前提)．
-            # 人が写った画像を丸ごと調べると重く，アプリが止まって見えた．人が出たあと，記録した背景と比べて探す
+            # 人が写った画像を丸ごと調べると重く，アプリが止まって見えた．続いたら D を取り消す(_interrupt)
             whole = self.board.difference(corrected, 18, corrected=True, whole=True)
             if _occluder(self.board, whole, self.board.difference(corrected, BALL_CHANGE, corrected=True)) is not None:
                 self.status, self.occluded = 'no_target', True
                 self.attachments.missing(timestamp)
                 self._last_corrected = None
+                self._interrupt(timestamp)
                 return []
+            self._interrupted_since = None
         changed = self.board.difference(corrected, BALL_CHANGE, corrected=True)
         adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
         adaptive = cv2.morphologyEx(adaptive, cv2.MORPH_OPEN,
