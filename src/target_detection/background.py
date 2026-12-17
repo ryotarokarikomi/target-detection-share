@@ -775,6 +775,10 @@ class NovelBallTracker:
         self.status = 'tracking'
         new_balls = self.attachments.update(accepted, timestamp)
         self._remember_attached(corrected, new_balls, changed)
+        if self.gated and len(new_balls) > 1:
+            # 1回の発射で付くボールは1つ．同時に確定したときは，最もボールらしいものだけを数える
+            # (ほかは背景に取り込み，数えない)．ピントが合い直したとき，的の数字や線を3つ同時に確定した
+            new_balls = [max(new_balls, key=lambda b: _ballness(lab, b.center, b.radius)-_ballness(self.board.lab, b.center, b.radius))]
         if self.gated and new_balls:
             self._armed = False  # one shot, one ball
         return [self.board.to_image(b) for b in new_balls]
