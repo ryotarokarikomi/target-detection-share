@@ -81,7 +81,6 @@ PARTIAL_RIM_MIN = 0.7
 GAP_PIXELS = 25  # 外縁を探すとき，的ではない画素がこれだけ続いたら的の外に出たとみなす
 LINE_BANDS = ((0.42, 0.64), (0.72, 0.95))  # 白線を探す半径の範囲(外縁を1とした比)
 LINE_MIN_SEPARATION = 20.0  # 白線どうしの最小の角度差(度)
-LINE_RETRY_RADIUS = 120.0  # 処理画像での外縁の平均半径(px)．小さい的だけ，強い白線からの補完を試す
 LINE_MARGIN_DEGREES = 4  # 輪の境目を探すとき，区切りの白線からこの角度以内は使わない
 # 外縁は，中心の円の半径の2倍か，網の大きさのこの割合の遠いほうから外へ探す(中心に集まったボールの山で止まらないように)
 OUTER_SCAN_START = 0.35
@@ -832,10 +831,12 @@ def _find_lines(polar_white, polar_inside, outer_coef, *, peak_ratio=0.5):
         if all(_angle_diff(opposite, b) >= LINE_MIN_SEPARATION for b in lines):
             lines.append(opposite)
     if len(lines) != layout.NUM_SECTORS or _pair_error(lines) > LINE_PAIR_MAX:
-        # 遠くて白線が1本薄くなると，数字などの弱い山が8本目に入る．通常の候補で向かい合う線が
-        # そろわないときだけ，強い山から選び直し，欠けた白線を反対側から補う．斜めの的では
-        # 本物の白線にも強弱があるので，最初から条件を厳しくしない．補った後も180°の対応を確かめる．
-        if peak_ratio == 0.5 and outer.mean() <= LINE_RETRY_RADIUS:
+        # 遠くて白線が1本薄くなったり，ボールが白線を途中で切ったりすると，数字や白とみなした緑などの
+        # 弱い山が8本目に入る．通常の候補で向かい合う線がそろわないときだけ，強い山から選び直し，
+        # 欠けた白線を反対側から補う．斜めの的では本物の白線にも強弱があるので，最初から条件を厳しくしない．
+        # 補った後も180°の対応を確かめる．以前は小さい的だけにしていたが，手が重なったフレームを余分に
+        # 検出するためで，ボールを検出する間は的がしっかり写っている前提にしたので，どの大きさでも使う．
+        if peak_ratio == 0.5:
             return _find_lines(polar_white, polar_inside, outer_coef, peak_ratio=0.8)
         return None
     return np.sort(lines)
