@@ -35,6 +35,20 @@ class _Track:
 RADIUS_JUMP = 0.6
 
 
+# 大きい円が，小さい円をこの倍率まで広げた円の中に収まり，半径が小さい円の CONTAIN_MAX 倍までなら，
+# 同じ球の陰とつながった円とみなす(AttachmentTracker.update)
+CONTAIN_SLACK = 1.15
+CONTAIN_MAX = 2.5
+
+
+def _contains(p, r, q, s):
+    """2つの円 (p, r)・(q, s) の大きいほうが，小さいほうをほぼ含むか(半径の違いが大きすぎるものは除く)．"""
+    small, large = sorted((r, s))
+    if large > CONTAIN_MAX * small:
+        return False
+    return np.linalg.norm(np.asarray(p, float) - np.asarray(q, float)) + small <= CONTAIN_SLACK * large
+
+
 class AttachmentTracker:
     """Image-independent persistence filter, in registered board pixels."""
     def __init__(self, confirm_seconds=0.6, max_gap=0.18):
@@ -80,7 +94,13 @@ class AttachmentTracker:
                 # リセットすると，遠くで止まっていてもいつまでも確定できないので，画素の誤差も許す．
                 # 遠いボールは，影とつながった大きな円(半径が約 1.5 倍)とボールだけの円を行き来するので，
                 # 中心が動かなければ，小さいほうの半径の RADIUS_JUMP 倍までの違いではやり直さない．
-                if distance > 0.45 * track.radius or abs(radius - track.radius) > max(2.5, RADIUS_JUMP * min(radius, track.radius)):
+                # 同じ色の区画に付いた同じ色の球は，陰とつながった倍ほどの円とボールだけの円を行き来した．
+                # 大きい円が小さい円をほぼ含むなら同じ球とみなし，やり直さずに小さいほうの円を使う．
+                if _contains(point, radius, track.anchor, track.radius):
+                    if radius < track.radius:
+                        track.anchor, track.radius = point.copy(), radius
+                    point, radius = track.anchor, track.radius
+                elif distance > 0.45 * track.radius or abs(radius - track.radius) > max(2.5, RADIUS_JUMP * min(radius, track.radius)):
                     track.anchor, track.radius = point.copy(), radius
                     track.first_seen, track.samples, track.analyses = timestamp, [], 1
             else:
