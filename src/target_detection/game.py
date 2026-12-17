@@ -123,6 +123,8 @@ def run_ball_game(args, open_source, latest_reader):
                 print(f'{frames + 1}: ボール検出エラー: {type(error).__name__}: {error}', file=sys.stderr)
                 tracker.recover(frame, target, timestamp)
                 new_balls = []
+            if tracker.occluded:  # 人や手が的の前にいる間は，前の版と同じく的なしとして出す
+                target = pose = None
             for ball in new_balls:
                 event = keeper.add(ball, target, timestamp)
                 if event is not None:

@@ -438,6 +438,8 @@ class NovelBallTracker:
         self._aligned_target = None  # the target of the last aligned frame
         self._previous = None  # (board, target) before rebuilding, to find balls attached while away
         self._occluded_since = None  # when something in front of the board was first seen (_without_occluders)
+        # D を押して検出している間に，人や手が的の前にいる(重ね合わせられないときも含む)．アプリは的なしとして扱う
+        self.occluded = False
         self._last_corrected = None  # the previous analysed image, to see whether the occluder is still
 
     def _background_model(self):
@@ -644,6 +646,7 @@ class NovelBallTracker:
     def update(self, frame, target, timestamp):
         self.timestamp = timestamp
         self._target = target
+        self.occluded = False
         if target is None:
             self.status = 'no_target'
             self.attachments.missing(timestamp)
@@ -666,8 +669,13 @@ class NovelBallTracker:
         if image is None:
             self.status = 'unaligned'
             self.attachments.missing(timestamp)
+            # 検出している間はカメラを動かさない前提なので，背景を記録し直さずに，また重ね合わせられるまで待つ．
+            # 人が的を隠して重ね合わせられないとき，記録し直すと，その間に付いたボールが背景に入った
+            self.occluded = self.gated
             if self._unaligned_since is None:
                 self._unaligned_since = timestamp
+            elif self.gated:
+                pass
             elif timestamp-self._unaligned_since >= self.rebuild_seconds:
                 self._rebuild(frame, target, timestamp)
             return []
@@ -706,6 +714,15 @@ class NovelBallTracker:
                 self.attachments.pending.clear()
                 return []
         corrected = self.board.correct_illumination(image)
+        if self.gated:
+            # 人や手が的の前にいる間はボールを探さない(検出している間は的がしっかり写っている前提)．
+            # 人が写った画像を丸ごと調べると重く，アプリが止まって見えた．人が出たあと，記録した背景と比べて探す
+            whole = self.board.difference(corrected, 18, corrected=True, whole=True)
+            if _occluder(self.board, whole, self.board.difference(corrected, BALL_CHANGE, corrected=True)) is not None:
+                self.status, self.occluded = 'no_target', True
+                self.attachments.missing(timestamp)
+                self._last_corrected = None
+                return []
         changed = self.board.difference(corrected, BALL_CHANGE, corrected=True)
         adaptive = np.uint8(self._knn.apply(corrected, learningRate=.001) == 255)*self.board.mask
         adaptive = cv2.morphologyEx(adaptive, cv2.MORPH_OPEN,
